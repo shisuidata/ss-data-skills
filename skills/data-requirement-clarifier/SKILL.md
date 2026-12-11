@@ -1,9 +1,9 @@
 ---
 name: data-requirement-clarifier
-description: Use when a vague data analysis or data development request needs to be turned into a clear, buildable task. Clarifies business goal, metrics, dimensions, time range, data sources, output format, acceptance criteria, risks, and open questions. 中文触发词：需求澄清、模糊需求、临时取数、需求拆解、业务想看。
+description: Use when a vague data analysis or data development request needs to be turned into a clear, buildable task. Clarifies business goal, metrics, dimensions, time range, data sources, output format, acceptance criteria, risks, and open questions, and checks feasibility against sample data before any SQL is written. 中文触发词：需求澄清、模糊需求、临时取数、需求拆解、业务想看、需求可行性。
 metadata:
   category: 数据开发
-  aliases: 需求澄清、数据需求分析、需求转开发任务
+  aliases: 需求澄清、数据需求分析、需求转开发任务、需求可行性体检
 ---
 
 # Data Requirement Clarifier
@@ -82,8 +82,39 @@ metadata:
 5. 明确统计范围：时间窗口、数据粒度、过滤条件、样本范围。
 6. 推测可能数据来源：只列候选表或数据域，不能编造确定表名。
 7. 定义产出形式：明细表、汇总表、SQL、Excel、看板、图表、结论说明。
-8. 给出开发拆解：按可执行任务列出步骤。
-9. 标记风险和待确认问题：把影响结论的问题提前暴露。
+8. 有上游样本时做可行性体检（见下文），用数据核对时间、窗口、维度和筛选值。
+9. 给出开发拆解：按可执行任务列出步骤。
+10. 标记风险和待确认问题：把影响结论的问题提前暴露。
+
+## 可行性体检
+
+用户能导出上游表的样本时，在写 SQL 之前先核对需求在数据上能不能做。把澄清出的时期、窗口、表、维度和业务原话里的筛选值写成 JSON，然后运行：
+
+```bash
+python3 scripts/req_check.py feasibility --spec requirement.json --html feasibility.html
+```
+
+格式见 [需求描述格式](references/spec-format.md)，示例见 `assets/example_spec.json` 和同目录的三份样本，全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
+
+脚本回答这些只有跑数据才知道的问题：
+
+- 数据时间盖不盖得住分析期和对比期，“7 日转化”这类窗口指标满没满窗、哪天才能全部满。
+- 期间有没有数据量骤降的日子。埋点或同步故障会直接伪装成“转化下降”。
+- 要拆的维度在哪张表；空值率是不是从某天开始变了；取值是不是换了写法（比如 `Android` 变成 `android`）。
+- 业务说的“渠道A”“移动端”在数据里叫什么。
+- 主体在行为表里的关联覆盖率有没有掉。
+
+使用结果时：
+
+- 结论是 `blocked` 时，阻塞问题放在回答最前面。只有一句话需求时问完就停；材料基本完整时，后面照常给完整模板，依赖阻塞问题答案的部分写成假设。
+- `questions` 每条都带数据依据，直接放进“建议给业务方确认的问题”，不要再改成泛泛的提问；已有答案的问题不要重复问。
+- 数据问题（满窗、缺数、空值、写法变化）写进“风险点”和“开发任务拆解”，例如“剔除 5 月 8 日或补数”“统一 device_type 大小写”。
+- 写法只是大小写或空格不同，脚本会说明可以直接按同一类处理，写成假设即可，不要问业务方。
+- 样本只能说明样本覆盖的范围；样本是抽样时，行数不代表全量规模。
+- 脚本没覆盖的事可以自己看样本（比如某列有哪些取值），这类数字标为“补充查看”并写明怎么查的，不要和脚本结果混在一起。
+- 低于阈值的变化不进 `checks`。和需求直接相关时可以在风险里作为辅助信息提一句，不要升级成问题。
+
+没有样本时照常澄清，把这些检查列进开发拆解的第一步。
 
 ## 输出长度
 
@@ -124,6 +155,8 @@ metadata:
 
 ### 11. 风险点
 
+<做了可行性体检时，写明结论（能做 / 能做但有前提 / 现在做不了）和数据问题，数字来自脚本输出>
+
 ### 12. 建议给业务方确认的问题
 ```
 
@@ -137,6 +170,7 @@ metadata:
 - 明确指标、维度、时间范围和产出形式
 - 给出下一步可以直接执行的开发拆解
 - 只问答案会改变任务的问题，一轮最多 5 个
+- 有样本时先做可行性体检，数据问题写进风险和开发拆解，不要等写完 SQL 才发现
 
 ## 完成后的下一步
 
@@ -153,6 +187,14 @@ metadata:
 请用 data-requirement-clarifier 帮我澄清这个需求：
 
 业务想看最近两周新用户购买转化为什么下降，最好能拆到渠道和首购品类。
+```
+
+```text
+请用 data-requirement-clarifier 帮我澄清这个需求：
+
+业务想看最近两周新用户购买转化为什么下降，按渠道 A 和移动端拆。
+分析期 2026-05-01 到 05-14，对比期 04-17 到 04-30，看 7 日首购转化。
+三张表的样本在 assets/ 下：example_register.csv、example_events.csv、example_orders.csv。
 ```
 
 ```text

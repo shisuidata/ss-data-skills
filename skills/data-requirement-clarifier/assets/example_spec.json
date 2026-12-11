@@ -1,0 +1,16 @@
+{
+  "name": "新用户首购转化下降",
+  "periods": [
+    {"name": "分析期", "start": "2026-05-01", "end": "2026-05-14"},
+    {"name": "对比期", "start": "2026-04-17", "end": "2026-04-30"}
+  ],
+  "window_days": 7,
+  "deadline": "2026-05-22",
+  "tables": [
+    {"name": "dwd_user_register_d", "path": "example_register.csv", "time": "register_time", "key": "user_id", "role": "cohort"},
+    {"name": "dwd_user_event_d", "path": "example_events.csv", "time": "event_time", "key": "user_id"},
+    {"name": "dwd_order_detail_d", "path": "example_orders.csv", "time": "pay_time", "key": "user_id", "role": "outcome", "where": {"pay_status": ["paid"]}}
+  ],
+  "dimensions": ["channel", "device_type"],
+  "filters": {"channel": ["渠道A"], "device_type": ["移动端"]}
+}

@@ -46,7 +46,7 @@
 
 | 技能 | 适用场景 |
 | --- | --- |
-| [数据需求澄清](skills/data-requirement-clarifier/SKILL.md) | 把模糊的数据需求整理成可开发、可分析、可验收的任务 |
+| [数据需求澄清](skills/data-requirement-clarifier/SKILL.md) | 把模糊的数据需求整理成可开发、可分析、可验收的任务，有样本时先核对数据能不能撑起需求 |
 | [指标口径审查](skills/metric-definition-reviewer/SKILL.md) | 审查指标定义、分子分母、时间窗口和边界条件；两套口径对不上时，用明细算出差在哪几条规则 |
 | [数仓表设计建议](skills/table-design-advisor/SKILL.md) | 设计或审查数仓表结构、分层、粒度、分区和更新策略；有上游样本时核算粒度行数和每天要回刷的分区数 |
 | [SQL 审查](skills/sql-reviewer/SKILL.md) | 用静态检查发现典型错误，再审查逻辑、性能和口径一致性 |

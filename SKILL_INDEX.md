@@ -45,7 +45,7 @@
 
 | 场景 | 推荐技能 | 产出 |
 | --- | --- | --- |
-| 业务说"帮我看一下最近为什么下降" | [数据需求澄清](skills/data-requirement-clarifier/SKILL.md) | 一句话目标、阻塞问题，或完整的任务拆解 |
+| 业务说"帮我看一下最近为什么下降" | [数据需求澄清](skills/data-requirement-clarifier/SKILL.md) | 一句话目标、阻塞问题，或完整的任务拆解；有样本时附可行性体检 HTML |
 | 业务已有指标名，但口径不清楚 | [指标口径审查](skills/metric-definition-reviewer/SKILL.md) | 指标定义、分子分母、边界条件、待确认问题 |
 | 业务已经确认某个指标异常 | [业务归因分析](skills/business-root-cause-analysis/SKILL.md) | 脚本确认异常、拆解贡献，给出假设树和验证路径 |
 | 需要调研一个行业或业务方向 | [行业市场调研](skills/market-research-analyst/SKILL.md) | 研究边界、信息源、竞品框架、机会判断 |
