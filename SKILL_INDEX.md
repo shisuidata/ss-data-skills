@@ -71,7 +71,7 @@
 | 想知道用户在哪一步流失 | [漏斗分析](skills/funnel-analysis/SKILL.md) | 有序漏斗、步骤贡献拆解、渠道结构 vs 转化拆解、HTML 漏斗报告 |
 | 想知道用户是不是留下来了 | [留存 Cohort 分析](skills/retention-cohort-analysis/SKILL.md) | 留存矩阵热力表、固定批次留存曲线、构成调整后的异常批次、HTML 报告 |
 | 想判断实验是否可以全量 | [A/B 实验分析](skills/ab-test-analysis/SKILL.md) | 脚本计算的显著性与 SRM、上线建议、HTML 实验报告 |
-| 看板上线前或改版前要审查 | [看板审查](skills/dashboard-reviewer/SKILL.md) | 评分、问题清单、改版 HTML 原型 |
+| 看板上线前或改版前要审查 | [看板审查](skills/dashboard-reviewer/SKILL.md) | 评分、问题清单、改版 HTML 原型、访问日志分析 |
 
 ### 4. 做建模
 

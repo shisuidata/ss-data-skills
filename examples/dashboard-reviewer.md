@@ -63,7 +63,35 @@ P1：
 - 渠道归因窗口是什么？
 ```
 
+## 示例二：用访问日志看实际使用
+
+输入：同一个看板的描述 `assets/example_spec.json`，加上 12 周的访问日志 `assets/example_access_log.csv`，用户说“上线时 20 多人在看，最近感觉只剩运营自己在用”。
+
+先运行：
+
+```bash
+python3 skills/dashboard-reviewer/scripts/dashboard_kit.py usage --log skills/dashboard-reviewer/assets/example_access_log.csv --spec skills/dashboard-reviewer/assets/example_spec.json --role-col role --html usage.html
+```
+
+输出中的“实际使用情况”一节：
+
+```markdown
+## 实际使用情况
+
+| 发现 | 数据 | 对改版的含义 |
+| --- | --- | --- |
+| 用的人在减少 | 周活跃从前 4 周平均 19.75 人降到最近 4 周 9.25 人（−53%） | 不是“感觉”，是真的在流失 |
+| 管理层、商品运营不来了 | 管理层 10 人、商品运营 5 人，最早 4 周共 73 个会话，最近 4 周为 0 | 两类人都不在看板描述的目标受众里，先定这版看板要不要服务他们，再访谈 |
+| 不少人看的是旧数据 | 455 个会话里 85 个开始于 09:00 刷新之前（19%） | 首屏显示数据更新时间；评估能否提前刷新 |
+| 退款金额趋势没人点开 | 12 周 0 个会话 | 护栏指标没人看不代表不重要，改成首屏的退款率提示，而不是单独一张趋势图 |
+| “渠道”筛选从没用过 | 日期筛选 243 次，渠道 0 次 | 渠道对比已经在“渠道 GMV 趋势”里，筛选项可以去掉 |
+| 导出集中在渠道运营 | 17% 的会话有导出，导出最多的模块是“渠道 GMV 趋势” | 问清渠道运营导出后算了什么，多半是渠道转化率和客单价，做进渠道模块 |
+
+待访谈：管理层为什么不来了？渠道运营导出后做了什么计算？
+```
+
 ## 使用说明
 
 这个示例展示了 `dashboard-reviewer` 的重点：先判断看板是否支持决策，再审查指标层级、图表结构和下钻能力。
 - 能执行代码时，把看板整理成 JSON 后运行 `python3 skills/dashboard-reviewer/scripts/dashboard_kit.py review --spec dashboard.json --html prototype.html`，得到评分、问题清单和改版原型。原型里的数字只来自用户材料。
+- 有访问日志时运行 `usage` 子命令，用实际使用情况校正结构审查的判断，日志格式见 Skill 的 `references/usage-log.md`。

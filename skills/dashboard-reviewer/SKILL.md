@@ -1,9 +1,9 @@
 ---
 name: dashboard-reviewer
-description: Use when reviewing whether a BI dashboard, management dashboard, metric board, or data product page can support business decisions with clear metrics, trustworthy definitions, and actionable drill-down paths. 中文触发词：看板审查、BI 看板优化、经营看板改版、报表没人看。
+description: Use when reviewing whether a BI dashboard, management dashboard, metric board, or data product page can support business decisions with clear metrics, trustworthy definitions, and actionable drill-down paths, or when analyzing BI access logs to see who still uses a dashboard and how. 中文触发词：看板审查、BI 看板优化、经营看板改版、报表没人看、看板访问日志、看板使用分析。
 metadata:
   category: BI 与数据产品
-  aliases: BI 看板审查、经营看板审查、看板优化
+  aliases: BI 看板审查、经营看板审查、看板优化、看板使用分析
 ---
 
 # Dashboard Reviewer
@@ -19,6 +19,7 @@ metadata:
 - 图表是否匹配问题
 - 口径、粒度、刷新频率是否可信
 - 用户是否能从看板走到下一步行动
+- 有访问日志时，实际有没有人在看、怎么看
 
 ## 使用场景
 
@@ -29,6 +30,7 @@ metadata:
 - 改版一个已经没人看的老看板
 - 判断看板指标是否过多、过散或缺少主线
 - 给老板、业务方或数据产品同学整理看板优化建议
+- 拿 BI 访问日志判断看板有没有人用、谁不来了、哪些模块可以删
 
 ## 不适用场景
 
@@ -58,6 +60,7 @@ metadata:
 - 看板截图、页面结构或图表清单
 - 使用者会基于看板做什么决策
 - 当前反馈：没人看、看不懂、指标打架、响应慢等
+- BI 访问日志：谁、什么时候、打开或操作了哪个模块（格式见 [访问日志格式](references/usage-log.md)）
 
 ## 上下文建议
 
@@ -82,7 +85,8 @@ metadata:
 3. 检查每个图表是否回答一个明确问题，避免只有展示价值。
 4. 检查维度、筛选、下钻路径是否能支撑定位问题。
 5. 检查指标口径、统计粒度、刷新频率和数据延迟风险。
-6. 给出改版优先级：必须改、建议改、可后续改。
+6. 有访问日志时，用实际使用情况校正前面的判断（见下文“用访问日志看实际使用”）。
+7. 给出改版优先级：必须改、建议改、可后续改。
 
 ## 可用脚本
 
@@ -94,7 +98,38 @@ python3 scripts/dashboard_kit.py review --spec dashboard.json --html prototype.h
 
 格式见 [看板描述格式](references/spec-format.md)，示例见 `assets/example_spec.json`，全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 
-脚本只检查结构问题，比如没有主指标、没有下钻路径、用了双轴图。指标对不对、业务上该不该看，由你结合上下文判断。原型里的数字只能来自用户材料，没有数据时写“待接入”，不要编造。
+脚本只检查结构问题，比如没有主指标、没有下钻路径、用了双轴图。指标对不对、业务上该不该看，由你结合上下文判断。你的判断和脚本分不一致时（比如字段都填了但口径明显缺失），评分表里并列写“脚本分”和“调整后”，并说明理由。
+
+`spec` 里已有 `redesign` 时，原型按它渲染；审查或访问日志让你改了改版方案，就把修订后的 `redesign` 另存一份 spec 再渲染，原文件不动，两份原型都给出路径。原型里的数字只能来自用户材料，没有数据时写“待接入”，不要编造。
+
+## 用访问日志看实际使用
+
+结构审查只能说明看板“该不该”有用。用户说“没人看”“改版前想知道哪些能删”，或者能拿到 BI 访问日志时，先跑：
+
+```bash
+python3 scripts/dashboard_kit.py usage --log access_log.csv --spec dashboard.json --role-col role --html usage.html
+```
+
+日志格式和列名参数见 [访问日志格式](references/usage-log.md)，示例见 `assets/example_access_log.csv`。
+
+脚本会算出这些数，并在 `checks` 里列出越过阈值的项：
+
+| 看什么 | 怎么算 | 说明什么 |
+| --- | --- | --- |
+| 周活跃趋势 | 最早和最近各 N 周的平均周活跃人数 | 降了 30% 以上算流失，再看按角色的变化找出是谁不来了 |
+| 流失角色 | 最早 N 周来过、最近 N 周没来的角色，附去重人数 | 先对照 `audience`：在目标受众里，说明看板没回答他们的问题，访谈后改版；不在，先确认这版看板要不要服务他们 |
+| 刷新前打开 | 会话开始早于每日刷新时间的占比 | 15% 以上说明不少人看的是前一天的数据，要显示更新时间或提前刷新 |
+| 没人用的模块和筛选 | `spec` 里有、日志里从没出现 | 先确认日志记录了模块级事件，再决定删掉或移到专题页 |
+| 导出率 | 有导出事件的会话占比 | 15% 以上说明看板没直接回答问题，问清导出后算了什么，把它做进看板 |
+| 只看不操作 | 没有筛选、下钻、导出的会话占比 | 70% 以上说明首屏承担了大部分价值 |
+
+解读时注意：
+
+- 日志说明“怎么用”，不说明“为什么”。流失、导出的原因要写成待访谈的问题，不要替用户编理由。
+- 只有打开记录、没有模块和导出事件时，相关结论写“日志未记录”，不要写成“没人用”。模块事件是曝光还是点击会改变结论，判断方法见 [访问日志格式](references/usage-log.md) 的“埋点口径”。
+- 脚本给出的数字直接引用，不要重新估算。人数、会话、事件次数的单位不同，字段含义见同一文档的“输出里容易混的字段”。脚本没有输出、需要自己从日志数的数字，标为“补充统计”并写明算法。
+- 用户少于 5 人或日志不足两周时，说明样本太小。
+- 使用结论要回到结构审查：没人用的模块对应指标层级里的哪一层，导出最多的模块缺的是哪个下钻维度。
 
 ## 审查截图时
 
@@ -110,7 +145,7 @@ python3 scripts/dashboard_kit.py review --spec dashboard.json --html prototype.h
 ```markdown
 ## 看板审查结论
 
-<评分：决策服务、指标层级、图表匹配、定位与行动、数据可信，各 2 分>
+<评分：决策服务、指标层级、图表匹配、定位与行动、数据可信，各 2 分；和脚本分不一致时并列写出并说明理由>
 
 ## 看板目标与受众
 
@@ -123,6 +158,10 @@ python3 scripts/dashboard_kit.py review --spec dashboard.json --html prototype.h
 
 | 模块 | 问题 | 影响 | 优先级 | 建议 |
 | --- | --- | --- | --- | --- |
+
+## 实际使用情况
+
+<有访问日志时：周活跃趋势、流失角色、刷新前打开、没人用的模块和筛选、导出集中在哪；没有日志时写“未提供访问日志”>
 
 ## 口径与数据风险
 
@@ -152,6 +191,7 @@ python3 scripts/dashboard_kit.py review --spec dashboard.json --html prototype.h
 - 给出可以落地的改版建议，而不是泛泛说“优化展示”
 - 在缺少截图或指标说明时标记假设
 - 原型中的数字只来自用户材料
+- 使用结论的数字来自 `usage` 输出，原因写成待访谈的问题
 
 ## 完成后的下一步
 
@@ -178,6 +218,14 @@ python3 scripts/dashboard_kit.py review --spec dashboard.json --html prototype.h
 已知反馈：运营说看板能看结果，但定位不了问题。
 
 请输出看板问题、风险和改版建议。
+```
+
+```text
+请用 dashboard-reviewer 看看这个经营看板还有没有人用。
+
+看板描述：assets/example_spec.json
+访问日志：assets/example_access_log.csv（12 周，字段 event_time、user_id、role、event、module、detail）
+背景：上线时 20 多人在看，最近感觉只剩运营自己在用，想改版前先搞清楚哪些模块可以删、谁不来了。
 ```
 
 ```text

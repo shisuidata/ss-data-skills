@@ -64,7 +64,7 @@
 | [漏斗分析](skills/funnel-analysis/SKILL.md) | 重建有序漏斗，拆出变化来自哪一步、是渠道结构还是转化本身 |
 | [留存 Cohort 分析](skills/retention-cohort-analysis/SKILL.md) | 计算留存矩阵和曲线，判断批次变差是用户构成还是产品留存的问题 |
 | [A/B 实验分析](skills/ab-test-analysis/SKILL.md) | 计算显著性、SRM、功效和样本量，支持比率指标，判断实验是否可信，生成实验报告 |
-| [看板审查](skills/dashboard-reviewer/SKILL.md) | 给看板打分、列问题，并生成改版 HTML 原型 |
+| [看板审查](skills/dashboard-reviewer/SKILL.md) | 给看板打分、列问题，生成改版 HTML 原型，用访问日志看谁还在用 |
 | [行业市场调研](skills/market-research-analyst/SKILL.md) | 为行业、竞品、产品机会和用户需求建立调研框架 |
 
 ### 数据科学与模型
