@@ -63,6 +63,8 @@ time,event,kind
 
 `--access-log` 传受影响看板的访问日志，格式和 `dashboard-reviewer` 的访问日志一样（`event_time`、`user_id`、`event`、`module`，角色列用 `--role-col` 指定）。脚本列出暴露窗口内打开或导出过的人，导出过的排在前面。
 
+每个时长都带 `from_event`、`from_time`、`to_event`、`to_time`，写复盘时照抄起止事件，不要自己推断它属于哪个分区。
+
 暴露窗口默认从最早的 publish（没有时取 occur）到最早的 recover。窗口内有多次 publish 时，`exposure.segments` 按每次产出切段，列出每段谁打开、谁导出，每段看到的是不同版本的数据，偏差用 `impact` 的按日期差额对应。
 
 这些情况要手动指定窗口：

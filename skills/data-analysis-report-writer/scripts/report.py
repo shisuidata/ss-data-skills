@@ -361,12 +361,15 @@ class Context:
         out.append(_prose(text[pos:], html_mode))
         return "".join(out)
 
-    def value(self, item, where: str):
-        """图表数据：整段是一个引用时返回原始值，否则按字面量处理并参与溯源检查。"""
+    def value(self, item, where: str, fmt: str | None = None):
+        """图表数据：整段是一个引用时返回原始值，否则按字面量处理并参与溯源检查。
+
+        fmt 是图表的显示格式，只用于溯源表里“报告中的写法”，让它和图上显示的一致（否则 1.49% 会记成 0.01）。
+        """
         if isinstance(item, str):
             match = REF_RE.fullmatch(item.strip())
             if match:
-                raw, _ = self.ref(match.group(1).strip(), match.group(2), where)
+                raw, _ = self.ref(match.group(1).strip(), match.group(2) or fmt, where)
                 return raw
             return item
         if isinstance(item, (int, float)) and not isinstance(item, bool):
@@ -599,7 +602,7 @@ def preset_confirm(data: dict, name: str, chart: dict, ctx: Context) -> tuple[st
     colors = ["var(--neutral)"] * len(windows) + ["var(--series-1)"]
     caption = chart.get("caption") or f"来源：{name}（business-root-cause-analysis）；灰色是历史同长度窗口，中位数 {viz.fmt_num(data['baseline']['median'])}"
     html = viz.bar_chart(cats, values, colors=colors, title=chart.get("title", "异常窗口与历史窗口的均值"), caption=caption)
-    return html, _md_table(["窗口起点", "均值"], [[c, viz.fmt_num(v)] for c, v in zip(cats, values)])
+    return html, _md_table(["窗口起点", "均值"], [[c, v] for c, v in zip(cats, viz.fmt_num_col(values))])
 
 
 def preset_factors(data: dict, name: str, chart: dict, ctx: Context) -> tuple[str, str]:
@@ -609,7 +612,8 @@ def preset_factors(data: dict, name: str, chart: dict, ctx: Context) -> tuple[st
     cats, values = [f["name"] for f in factors], [f["contribution"] for f in factors]
     html = viz.diverging_bar_chart(cats, values, fmt=viz.fmt_signed, title=chart.get("title", f"各因子对 {data['target']} 变化的贡献"),
                                    caption=chart.get("caption") or f"来源：{name}（business-root-cause-analysis）；LMDI 分解，各项相加等于总变化")
-    rows = [[f["name"], viz.fmt_signed_pct(f["change"], 1), viz.fmt_signed(f["contribution"]), viz.fmt_pct(f["share_of_change"], 0)] for f in factors]
+    contrib = viz.fmt_num_col([f["contribution"] for f in factors], signed=True)
+    rows = [[f["name"], viz.fmt_signed_pct(f["change"], 1), contrib[i], viz.fmt_pct(f["share_of_change"], 0)] for i, f in enumerate(factors)]
     return html, _md_table(["因子", "因子自身变化", "贡献", "占总变化"], rows)
 
 
@@ -628,8 +632,11 @@ def preset_dimensions(data: dict, name: str, chart: dict, ctx: Context) -> tuple
                  viz.fmt_pp(r["mix_effect"], 2), viz.fmt_pp(r["rate_effect"], 2), viz.fmt_pct(r["share_of_change"], 0)] for r in rows_src]
     else:
         headers = ["取值", "上期", "本期", "变化", "占总变化"]
-        rows = [[r["value"], viz.fmt_num(r["base"]), viz.fmt_num(r["current"]), viz.fmt_signed(r["change"]), viz.fmt_pct(r["share_of_change"], 0)]
-                for r in rows_src]
+        level = viz.fmt_num_col([r["base"] for r in rows_src] + [r["current"] for r in rows_src])
+        base_s, cur_s = level[:len(rows_src)], level[len(rows_src):]
+        diff_s = viz.fmt_num_col([r["change"] for r in rows_src], signed=True)
+        rows = [[r["value"], base_s[i], cur_s[i], diff_s[i], viz.fmt_pct(r["share_of_change"], 0)]
+                for i, r in enumerate(rows_src)]
     return _figure_table(chart.get("title", f"{_by(dim)}拆解"), headers, rows, caption), _md_table(headers, rows)
 
 
@@ -648,7 +655,8 @@ def preset_reconcile(data: dict, name: str, chart: dict, ctx: Context) -> tuple[
         values.append(c["interaction"])
     html = viz.diverging_bar_chart(cats, values, fmt=viz.fmt_signed, title=chart.get("title", f"{c['base']} → {c['target']}：每条规则贡献的差异"),
                                    caption=chart.get("caption") or f"来源：{name}（metric-definition-reviewer）；Shapley 分摊，各项相加等于两个口径的差")
-    rows = [[x["name"], x["base_rule"], x["target_rule"], viz.fmt_signed(x["shapley"]), viz.fmt_pct(x["share"], 0)] for x in c["components"]]
+    contrib = viz.fmt_num_col([x["shapley"] for x in c["components"]], signed=True)
+    rows = [[x["name"], x["base_rule"], x["target_rule"], contrib[i], viz.fmt_pct(x["share"], 0)] for i, x in enumerate(c["components"])]
     return html, _md_table(["规则", c["base"], c["target"], "贡献", "占差异"], rows)
 
 
@@ -700,7 +708,7 @@ def custom_chart(chart: dict, ctx: Context, where: str) -> tuple[str, str]:
     cats = [str(ctx.value(c, where)) for c in chart.get("categories", [])]
 
     def nums(key: str) -> list:
-        values = [ctx.value(v, where) for v in chart.get(key, [])]
+        values = [ctx.value(v, where, chart.get("fmt")) for v in chart.get(key, [])]
         if len(values) != len(cats):
             raise RefError(f"{key} 有 {len(values)} 个值，categories 有 {len(cats)} 个")
         return values
@@ -720,7 +728,7 @@ def custom_chart(chart: dict, ctx: Context, where: str) -> tuple[str, str]:
     if kind == "line":
         series = []
         for s in chart.get("series", []):
-            values = [ctx.value(v, where) for v in s.get("values", [])]
+            values = [ctx.value(v, where, chart.get("fmt")) for v in s.get("values", [])]
             series.append({"name": s.get("name", ""), "values": values})
         return (viz.line_chart(cats, series, fmt=fmt, title=title, caption=caption),
                 _md_table([""] + [s["name"] for s in series], [[c] + [fmt(s["values"][i]) for s in series] for i, c in enumerate(cats)]))
@@ -1297,7 +1305,10 @@ def skeleton_confirm(name: str, d: dict) -> dict:
         prev_line = [f"比上一个同长度窗口（{R(name, pw + '.start')} 起，均值 {R(name, pw + '.value', 'num')}）{{{{{name}_vs_prev|spct}}}}"]
     window = R(name, "window.start") + " ~ " + R(name, "window.end")
     return {
-        "headline": f"{TODO_MARK}：指标名】{window} 的均值比历史同长度窗口中位数 {R(name, 'change_vs_median', 'spct')}，"
+        # 两个基准都给：用户多半问的是“比上周”，历史中位数用来判断异常是否成立。按用户的问题决定哪个放前面
+        "headline": f"{TODO_MARK}：指标名】{window} "
+                    + (f"比上一个同长度窗口 {{{{{name}_vs_prev|spct}}}}，" if prev else "")
+                    + f"比历史同长度窗口中位数 {R(name, 'change_vs_median', 'spct')}，"
                     + ("超出历史波动范围" if real else "仍在历史波动范围内"),
         "level": d["verdict"].get("level", "info"), "facts": facts,
         "scope": [["异常窗口", window], ["对比基准", f"历史同长度窗口（{R(name, 'baseline.windows', 'len')} 个）的中位数"],

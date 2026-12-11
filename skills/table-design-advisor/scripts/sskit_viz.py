@@ -79,25 +79,58 @@ def _trim(text: str) -> str:
 
 
 def fmt_num(value: float | int | None, digits: int = 2) -> str:
-    """按中文习惯压缩大数：12,345 → 1.23万；123,456,789 → 1.23亿。"""
+    """按中文习惯压缩大数：12,345 → 1.23万；123,456,789 → 1.23亿；3,088.23 → 3,088。
+
+    千位以上的小数位只是噪音，和“1.23万”这类写法的精度也对不齐，所以取整；要精确值用表格或原始数据。
+    负号用真正的减号，和 fmt_signed_pct、fmt_pp 一致。
+    """
     if value is None or (isinstance(value, float) and math.isnan(value)):
         return "—"
-    sign = "-" if value < 0 else ""
+    sign = "−" if value < 0 else ""
     magnitude = abs(value)
     if magnitude >= 1e8:
         return f"{sign}{_trim(f'{magnitude / 1e8:.{digits}f}')}亿"
     if magnitude >= 1e4:
         return f"{sign}{_trim(f'{magnitude / 1e4:.{digits}f}')}万"
+    if magnitude >= 1e3:
+        return f"{sign}{magnitude:,.0f}"
     if float(magnitude).is_integer():
         return f"{sign}{int(magnitude):,}"
     return f"{sign}{_trim(f'{magnitude:,.{digits}f}')}"
 
 
+def fmt_num_col(values: list, digits: int = 2, signed: bool = False) -> list[str]:
+    """同一列数字用同一个单位和小数位：按绝对值最大的那个定单位，[113207, 10667, 3088] → 11.32万、1.07万、0.31万。"""
+    nums = [abs(v) for v in values if isinstance(v, (int, float)) and not (isinstance(v, float) and math.isnan(v))]
+    top = max(nums, default=0)
+    if top >= 1e8:
+        scale, unit, places = 1e8, "亿", digits
+    elif top >= 1e4:
+        scale, unit, places = 1e4, "万", digits
+    elif all(float(v).is_integer() for v in nums) or top >= 1e3:
+        scale, unit, places = 1, "", 0
+    else:
+        scale, unit, places = 1, "", digits
+    out = []
+    for v in values:
+        if v is None or (isinstance(v, float) and math.isnan(v)):
+            out.append("—")
+            continue
+        text = f"{abs(v) / scale:,.{places}f}"
+        if float(text.replace(",", "")) == 0:
+            out.append("0")
+            continue
+        sign = ("+" if v > 0 else "−") if signed else ("−" if v < 0 else "")
+        out.append(f"{sign}{text}{unit}")
+    return out
+
+
 def fmt_pct(value: float | None, digits: int = 2) -> str:
-    """比例 → 百分数：0.0777 → 7.77%。"""
+    """比例 → 百分数：0.0777 → 7.77%；负数用减号：−11%。"""
     if value is None:
         return "—"
-    return f"{value * 100:.{digits}f}%"
+    text = f"{abs(value) * 100:.{digits}f}%"
+    return ("−" if value < 0 and float(text[:-1]) != 0 else "") + text
 
 
 def fmt_signed_pct(value: float | None, digits: int = 1) -> str:

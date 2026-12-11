@@ -69,7 +69,7 @@ metadata:
 
 | 文件 | 作用 |
 | --- | --- |
-| `sskit_viz.py` | 图表与版面组件：`interval_chart`（区间图）、`bar_chart`、`paired_bar_chart`（两期对比）、`diverging_bar_chart`（正负贡献）、`heatmap_table`（留存矩阵热力表）、`line_chart`、`stat_tiles`、`callout`、`checklist`、`table`、`html_report`，以及 `fmt_num` / `fmt_pct` / `fmt_pp` / `fmt_signed_pct` / `delta_tone` |
+| `sskit_viz.py` | 图表与版面组件：`interval_chart`（区间图）、`bar_chart`、`paired_bar_chart`（两期对比）、`diverging_bar_chart`（正负贡献）、`heatmap_table`（留存矩阵热力表）、`line_chart`、`stat_tiles`、`callout`、`checklist`、`table`、`html_report`，以及 `fmt_num` / `fmt_num_col`（整列统一单位） / `fmt_pct` / `fmt_pp` / `fmt_signed_pct` / `delta_tone` |
 | `sskit_io.py` | 其他 Skill 共用的读取工具：编码识别、CSV 和 xlsx 读取、时区换算 |
 | `check_palette.py` | 配色校验：明度带、彩度、色觉障碍区分度、正常视觉区分度、对比度 |
 | `demo_report.py` | 示例经营周报，展示全部组件用法：`python3 scripts/demo_report.py out.html` |

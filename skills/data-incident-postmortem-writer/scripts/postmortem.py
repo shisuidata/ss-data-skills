@@ -303,18 +303,28 @@ def timeline(args: argparse.Namespace) -> dict:
     def dur(a, b):
         return _minutes(a, b) if a and b else None
 
-    start = t("occur") or t("publish")
-    publishes = sorted(e["time"] for e in dated if e["kind"] == "publish")
-    last_publish = max((x for x in publishes if t("detect") and x <= t("detect")), default=None)
+    ev = lambda kind, which=first: which.get(kind)  # noqa: E731
+    publishes = sorted((e for e in dated if e["kind"] == "publish"), key=lambda e: e["time"])
+    last_publish = max((e for e in publishes if t("detect") and e["time"] <= t("detect")), key=lambda e: e["time"], default=None)
+
+    def span(label: str, a: dict | None, b: dict | None) -> dict:
+        # 写明起止事件和时间：有多次产出时，“从哪次产出算起”决定了这个时长属于哪个分区
+        return {"label": label, "from": a["kind"] if a else None, "to": b["kind"] if b else None,
+                "from_event": a["event"] if a else None, "to_event": b["event"] if b else None,
+                "from_time": a["time"].strftime("%Y-%m-%d %H:%M") if a else None,
+                "to_time": b["time"].strftime("%Y-%m-%d %H:%M") if b else None,
+                "minutes": dur(a["time"] if a else None, b["time"] if b else None)}
+
+    origin = ev("occur") or ev("publish")
     durations = {
-        "detect": {"label": "发现时长", "from": "occur" if t("occur") else "publish", "to": "detect", "minutes": dur(start, t("detect"))},
-        "detect_since_publish": {"label": "最近一次错误产出到发现", "from": "publish", "to": "detect", "minutes": dur(last_publish, t("detect"))},
-        "locate": {"label": "定位时长", "from": "detect", "to": "locate", "minutes": dur(t("detect"), t("locate"))},
-        "fix": {"label": "修复时长", "from": "locate" if t("locate") else "detect", "to": "fix", "minutes": dur(t("locate") or t("detect"), t("fix", last))},
-        "recover": {"label": "恢复时长", "from": "detect", "to": "recover", "minutes": dur(t("detect"), t("recover"))},
-        "exposure": {"label": "错误数据暴露时长", "from": "publish" if t("publish") else "occur", "to": "recover",
-                     "minutes": dur(t("publish") or t("occur"), t("recover"))},
-        "notify": {"label": "发现到通知", "from": "detect", "to": "notify", "minutes": dur(t("detect"), t("notify"))},
+        "detect": span("发现时长", origin, ev("detect")),
+        "detect_since_publish": span("最近一次错误产出到发现", last_publish, ev("detect")),
+        "locate": span("定位时长", ev("detect"), ev("locate")),
+        "fix": span("修复时长", ev("locate") or ev("detect"), ev("fix", last)),
+        "recover": span("恢复时长", ev("detect"), ev("recover")),
+        "exposure": span("错误数据暴露时长（第一次错误产出到恢复）" if len(publishes) > 1 else "错误数据暴露时长",
+                         ev("publish") or ev("occur"), ev("recover")),
+        "notify": span("发现到通知", ev("detect"), ev("notify")),
     }
     for d in durations.values():
         d["text"] = _fmt_duration(d["minutes"])
@@ -337,7 +347,7 @@ def timeline(args: argparse.Namespace) -> dict:
             raise SystemExit("算谁看到了错误数据需要暴露窗口：时间线里要有 publish（或 occur）和 recover，或者用 --exposure-from / --exposure-to 指定")
         result["exposure"] = exposure(args, tparse, exposure_start, exposure_end)
         # 每次错误数据产出是一版数据：按产出时间切段，分清谁看到的是哪一版
-        cuts = [x for x in publishes if exposure_start <= x < exposure_end]
+        cuts = [e["time"] for e in publishes if exposure_start <= e["time"] < exposure_end]
         if len(cuts) > 1:
             labels = {e["time"]: e["event"] for e in dated if e["kind"] == "publish"}
             bounds = cuts + [exposure_end]
