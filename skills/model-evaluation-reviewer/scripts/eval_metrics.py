@@ -346,7 +346,8 @@ def cmd_classify(args: argparse.Namespace) -> int:
                                "title": f"{p['period']} 的 AUC 差不显著，但容量内命中差显著（{row['model_hits']} 对 {row['baseline_hits']}）",
                                "detail": f"命中差 95% 区间 {lo:+.0f} 到 {hi:+.0f}。全局排序看不出差别，名单头部却明显不同；业务按名单执行，应以容量内命中为准"})
         if cap["per_period"]:
-            cap["note"] = "capacity 按时期分别取名单；top_k 是全部样本合并排序，两者口径不同，不要放在同一行比较"
+            cap["note"] = (f"capacity 按时期分别取名单；顶层的 k、命中数和收益是 {len(cap['by_period'])} 个时期的合计，不是每期的数；"
+                           "top_k 是全部样本合并排序，两者口径不同，不要放在同一行比较")
         if baseline is not None and cap["hits_diff"] < 0:
             sig = [r["period"] for r in cap["by_period"] if _excludes_zero(r.get("hits_diff_ci"))]
             unsure = [r["period"] for r in cap["by_period"] if r.get("hits_diff_ci") and not _excludes_zero(r["hits_diff_ci"])]
