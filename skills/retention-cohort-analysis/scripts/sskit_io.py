@@ -11,6 +11,7 @@ import codecs
 import csv
 import json
 import re
+import sys
 import zipfile
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
@@ -333,8 +334,21 @@ def parse_number(value: str | None, column: str = "") -> float | None:
 # CLI
 # ---------------------------------------------------------------------------
 
+def ensure_utf8_stdio() -> None:
+    """stdout / stderr 统一用 UTF-8。
+
+    Windows 上输出被管道接走时（Agent 调脚本就是这种情况），Python 默认按系统代码页编码：
+    中文系统是 GBK，遇到 − ≈ ✓ 等字符会报 UnicodeEncodeError；英文系统是 cp1252，连中文都写不出。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        encoding = (getattr(stream, "encoding", None) or "").lower().replace("-", "").replace("_", "")
+        if encoding != "utf8" and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+
+
 def run_cli(main: Callable[[], int]) -> int:
     """把常见的输入错误转成一句话提示，避免把 traceback 留给使用者。"""
+    ensure_utf8_stdio()
     try:
         return main()
     except FileNotFoundError as exc:

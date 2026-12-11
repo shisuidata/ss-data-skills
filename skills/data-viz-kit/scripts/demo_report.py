@@ -11,6 +11,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sskit_viz as viz  # noqa: E402
+import sskit_io as sio  # noqa: E402
+
+sio.ensure_utf8_stdio()
 
 days = [f"5/{d}" for d in range(12, 26)]
 gmv_this = [182e4, 175e4, 168e4, 171e4, 190e4, 236e4, 241e4, 176e4, 169e4, 158e4, 160e4, 172e4, 214e4, 220e4]

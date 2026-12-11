@@ -25,6 +25,9 @@ import json
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sskit_io as sio  # noqa: E402
+
 BAND = {"light": (0.43, 0.78), "dark": (0.48, 0.80)}
 CHROMA_FLOOR = 0.08
 CVD_TARGET = 8.0
@@ -202,4 +205,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(sio.run_cli(main))

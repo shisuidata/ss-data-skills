@@ -13,7 +13,11 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sskit_io as sio  # noqa: E402
 
 GB = 1024 ** 3
 MB = 1024 ** 2
@@ -117,4 +121,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(sio.run_cli(main))
