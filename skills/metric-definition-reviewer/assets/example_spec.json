@@ -1,0 +1,71 @@
+{
+  "metric": "5 月 GMV",
+  "unit": "元",
+  "definitions": {
+    "运营看板": {
+      "value": {
+        "agg": "sum",
+        "column": "order_amount"
+      },
+      "time": {
+        "column": "create_time",
+        "start": "2026-05-01",
+        "end": "2026-05-31",
+        "tz": "+08:00"
+      },
+      "filters": [
+        {
+          "name": "支付成功",
+          "column": "pay_status",
+          "op": "in",
+          "value": [
+            "paid"
+          ]
+        }
+      ]
+    },
+    "财务报表": {
+      "value": {
+        "agg": "sum",
+        "column": "pay_amount"
+      },
+      "time": {
+        "column": "pay_time",
+        "start": "2026-05-01",
+        "end": "2026-05-31",
+        "tz": "+08:00"
+      },
+      "filters": [
+        {
+          "name": "支付成功",
+          "column": "pay_status",
+          "op": "in",
+          "value": [
+            "paid"
+          ]
+        },
+        {
+          "name": "排除全额退款",
+          "column": "refund_status",
+          "op": "not_in",
+          "value": [
+            "full"
+          ]
+        },
+        {
+          "name": "排除测试账号",
+          "column": "is_test",
+          "op": "eq",
+          "value": 0
+        }
+      ],
+      "dedup": {
+        "keys": [
+          "order_id"
+        ],
+        "order_by": "updated_at",
+        "keep": "last"
+      }
+    }
+  }
+}
