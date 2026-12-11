@@ -48,7 +48,7 @@
 | --- | --- |
 | [数据需求澄清](skills/data-requirement-clarifier/SKILL.md) | 把模糊的数据需求整理成可开发、可分析、可验收的任务 |
 | [指标口径审查](skills/metric-definition-reviewer/SKILL.md) | 审查指标定义、分子分母、时间窗口和边界条件；两套口径对不上时，用明细算出差在哪几条规则 |
-| [数仓表设计建议](skills/table-design-advisor/SKILL.md) | 设计或审查数仓表结构、分层、粒度、分区和更新策略 |
+| [数仓表设计建议](skills/table-design-advisor/SKILL.md) | 设计或审查数仓表结构、分层、粒度、分区和更新策略；有上游样本时核算粒度行数和每天要回刷的分区数 |
 | [SQL 审查](skills/sql-reviewer/SKILL.md) | 用静态检查发现典型错误，再审查逻辑、性能和口径一致性 |
 | [数据质量规则生成](skills/data-quality-rule-generator/SKILL.md) | 从表结构或体检结果生成质量规则，输出 SQL、dbt 和 Great Expectations |
 | [血缘影响分析](skills/data-lineage-impact-analyzer/SKILL.md) | 从边表、dbt manifest 或 SQL 计算下游影响，分级并给出通知清单 |

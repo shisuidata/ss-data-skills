@@ -47,6 +47,39 @@
 - 渠道归因口径需要先确认首触、末触还是注册来源。
 ```
 
+## 示例二：用上游数据核算
+
+### 示例输入
+
+```text
+请用 table-design-advisor 设计渠道新用户首购汇总表，粒度按 dt、channel_id、device_type、campaign_id。
+上游样本：dwd_user_register_d.csv（注册表）、dwd_order_detail_d.csv（订单表，有 etl_time 入仓时间）。
+7 日首购，T+1，Hive/Spark。
+```
+
+### 预期输出（节选）
+
+先运行（示例数据在 `skills/table-design-advisor/assets/`）：
+
+```bash
+python3 scripts/table_check.py grain --csv assets/example_register.csv \
+  --dim dt=register_time:day --dim channel_id --dim device_type --dim campaign_id --retention-days 730
+python3 scripts/table_check.py lookback --entities assets/example_register.csv --entity-key user_id --entity-time register_time \
+  --events assets/example_orders.csv --event-key user_id --event-time pay_time --event-filter pay_status=paid \
+  --load-time etl_time --window-days 7
+```
+
+```markdown
+### 5. 关键口径与设计假设（数据核算）
+
+- 粒度：3,000 个注册用户汇总后 1,729 行，每个 dt 分区 53～62 行，保留两年约 4.2 万行。单分区只有十几 KB，按天分区便于回刷，但写入时要控制每个分区的文件数。
+- campaign_id 基本决定 channel_id，只有 spring_sale 同时挂在 ch_feed（38 人）和 ch_kol（37 人）下。按渠道汇总时这个活动会被拆开，归属规则要先定（待确认）。
+- device_type 有 60 个用户为空（2%），加工时写成“未知”，字段注释里说明。
+- 回刷：T+1 产出时最新分区只有最终 7 日首购的 40%，D+6 才到 96%。订单最晚迟到 4 天入仓，所以每天覆盖重写最近 12 个分区（7 + 4 + 1）。另加 is_mature 字段，看板默认只看已满 7 天的分区。
+- 窗口写法：滚动 168 小时 900 人，D0～D6 自然日 864 人，D0～D7 自然日 940 人，最多差 76 人，要和指标定义对齐（待确认）。
+- 5 个用户的支付时间早于注册时间，先查时区或注册时间取数，不计入转化。
+```
+
 ## 使用说明
 
 表设计最重要的是粒度。这个 Skill 会优先逼你说清楚“一行代表什么”。

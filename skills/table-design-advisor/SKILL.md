@@ -1,6 +1,6 @@
 ---
 name: table-design-advisor
-description: Use when designing or reviewing a data warehouse table schema. Advises on warehouse layer, table grain, fact or dimension modeling, fields, primary key, partitioning, update strategy, lifecycle, naming, downstream usage, and data quality checks. 中文触发词：表设计、数仓建模、表结构审查、表粒度、分区设计。
+description: Use when designing or reviewing a data warehouse table schema. Advises on warehouse layer, table grain, fact or dimension modeling, fields, primary key, partitioning, update strategy, lifecycle, naming, downstream usage, and data quality checks. Given upstream sample data, a bundled script sizes the candidate grain, finds dimension conflicts, and computes how many recent partitions must be overwritten for window metrics and late data. 中文触发词：表设计、数仓建模、表结构审查、表粒度、分区设计、回刷窗口。
 metadata:
   category: 数据开发
   aliases: 表设计、数仓建模建议、表结构审查
@@ -14,6 +14,8 @@ metadata:
 
 这个 Skill 适用于数仓建模和数据开发中的表设计。它不强制某一种公司规范，但会显式说明设计假设。
 
+有上游数据样本时，用脚本核算两件只能靠数据回答的事：候选粒度在数据上有多少行、维度之间是什么关系；窗口指标和迟到数据要求每天回刷多少个分区。数字由脚本算，设计由模型判断。
+
 ## 使用场景
 
 使用这个 Skill，当用户需要：
@@ -24,6 +26,8 @@ metadata:
 - 判断表粒度、主键、分区、更新方式
 - 为看板、指标、推荐、风控、运营分析等场景设计数据集
 - 将临时 SQL 产出沉淀成可维护的数据表
+- 有上游明细样本，想在建表前知道候选粒度的行数、维度冲突和空值
+- 表里有 7 日转化、30 日留存这类窗口指标，或者上游有迟到数据，要定回刷几个分区
 
 典型输入：
 
@@ -65,6 +69,7 @@ metadata:
 - 保留周期
 - 执行引擎
 - 公司命名规范
+- 上游明细样本 CSV（注册表、订单表等），用于数据核算
 
 ## 上下文建议
 
@@ -89,7 +94,41 @@ metadata:
 11. 数据质量：非空、唯一、枚举、波动、关联完整性等。
 12. 生命周期：保留周期、归档策略、重刷成本。
 
-快照、拉链、宽表等模式的取舍见 [建模模式](references/modeling-patterns.md)。
+快照、拉链、宽表等模式的取舍，以及 DWS 和 ADS 怎么分，见 [建模模式](references/modeling-patterns.md)。
+
+## 用数据核算
+
+用户给了上游数据样本时（能执行代码时必须运行）：
+
+1. **核算候选粒度**：把“一行代表什么”写成维度列表，在上游明细上试算。
+
+   ```bash
+   python3 scripts/table_check.py grain --csv dwd_user_register_d.csv \
+     --dim dt=register_time:day --dim channel_id --dim device_type --dim campaign_id --retention-days 730
+   ```
+
+   - `grain_rows`、`partition`：目标表每个分区多少行、保留期内多大，决定分区方式和小文件处理
+   - `dims[].expansion`：加上这个维度后行数膨胀几倍。膨胀大又没有下游按它查询的维度，不放进主键
+   - `dependencies`：`exact` 表示一个维度由另一个决定，作为属性列即可，不进主键；`near` 表示有少量冲突（例如同一活动挂在两个渠道下），归属规则必须列进待确认问题
+   - `checks` 里的空值组：在加工时写成明确取值，并写进字段注释
+   - 输入是目标表自己的样本时加 `--expect-unique`，检查主键是否成立
+
+2. **核算回刷窗口**：表里有窗口指标（N 日转化、N 日留存）或上游有迟到数据时运行。
+
+   ```bash
+   python3 scripts/table_check.py lookback --entities dwd_user_register_d.csv --entity-key user_id --entity-time register_time \
+     --events dwd_order_detail_d.csv --event-key user_id --event-time pay_time --event-filter pay_status=paid \
+     --load-time etl_time --window-days 7
+   ```
+
+   - `recommendation.overwrite_partitions_exact`：每天覆盖重写最近多少个分区，写进更新策略
+   - `lag.known_at_t_plus_1`：T+1 产出时最新分区有多完整。明显小于 100% 时，表里加窗口是否已满的标记（例如 `is_mature`），看板默认只展示已满的分区
+   - `conversions`：滚动 N×24 小时和两种自然日写法的差异，窗口写法要和指标定义一致
+   - `converted_before_entity`：主体之前就有事件，多半是时区或主体时间取错
+
+示例数据见 `assets/`，全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
+
+不能执行代码时：给出粒度、分区和回刷窗口的推理过程，回刷分区数写成“窗口天数 + 迟到天数 + 1，迟到天数待确认”，不要给出数据层面的结论。
 
 ## 输出格式
 
@@ -120,6 +159,8 @@ metadata:
 
 ### 5. 关键口径与设计假设
 
+<做了数据核算时，在这里列出：每个分区的行数、维度关系和冲突、回刷分区数，并说明它们如何影响上面的设计>
+
 ### 6. 上下游关系
 
 ### 7. 数据质量规则建议
@@ -144,6 +185,8 @@ metadata:
 - 对不确定的业务规则列为假设或待确认
 - 避免过度设计：说明为什么需要这一层、这张宽表，只有一个下游时不提前抽象
 - 业务规则确定后给出可执行的 DDL，未确认的字段在注释中标记
+- 有数据样本时，行数、维度冲突和回刷分区数来自脚本输出，不凭经验估
+- 窗口指标必须说明回刷策略和未满窗口的处理方式
 
 ## 完成后的下一步
 
