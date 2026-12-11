@@ -35,6 +35,8 @@ N = NormalDist()
 SRM_ALPHA = 0.001
 TWYMAN_REL = 0.30
 ALLOCATION_SKEW = 0.10
+SEGMENT_MAX_VALUES = 30
+SEGMENT_MAX_EXCLUDED = 0.5
 METRIC_TYPES = ("proportion", "mean", "ratio")
 SUMMARY_FIELDS = {"proportion": ("successes",), "mean": ("mean", "std"),
                   "ratio": ("num_mean", "den_mean", "num_std", "den_std", "cov")}
@@ -280,6 +282,177 @@ def srm_test(groups: dict, allocation: dict) -> dict:
             "status": "fail" if p_value < SRM_ALPHA else "pass", "groups": rows}
 
 
+def _srm_p(counts: dict, allocation: dict) -> float:
+    total = sum(counts.values())
+    if total == 0:
+        return 1.0
+    share_total = sum(allocation[g] for g in counts)
+    chi2 = 0.0
+    for g, n in counts.items():
+        expected = total * allocation[g] / share_total
+        chi2 += (n - expected) ** 2 / expected
+    return chi2_sf(chi2, len(counts) - 1)
+
+
+def _group_counts(rows: list[dict], variant_col: str, groups) -> dict:
+    counts = {g: 0 for g in groups}
+    for row in rows:
+        counts[row[variant_col]] += 1
+    return counts
+
+
+def _segment_columns(rows: list[dict], skip: set) -> list[str]:
+    """可用于拆分的低基数列：2 到 SEGMENT_MAX_VALUES 个取值，排除分组列和指标列。"""
+    columns = []
+    for col in rows[0]:
+        if col in skip:
+            continue
+        seen = set()
+        for row in rows:
+            seen.add((row[col] or "").strip())
+            if len(seen) > SEGMENT_MAX_VALUES:
+                break
+        if 2 <= len(seen) <= SEGMENT_MAX_VALUES:
+            columns.append(col)
+    return columns
+
+
+def _scan_column(rows: list[dict], variant_col: str, col: str, groups, allocation: dict) -> dict:
+    share_total = sum(allocation.values())
+    by_value: dict[str, dict] = {}
+    for row in rows:
+        value = (row[col] or "").strip() or "(空)"
+        by_value.setdefault(value, {g: 0 for g in groups})[row[variant_col]] += 1
+    values = []
+    for value, counts in by_value.items():
+        n = sum(counts.values())
+        p_value = _srm_p(counts, allocation)
+        values.append({
+            "value": value, "users": n, "share": n / len(rows), "counts": counts,
+            "group_shares": {g: c / n for g, c in counts.items()}, "p_value": p_value,
+            "missing_groups": [g for g, c in counts.items() if c == 0 and n * allocation[g] / share_total >= 5],
+            "flagged": p_value < SRM_ALPHA,
+        })
+    values.sort(key=lambda v: (v["p_value"], -v["users"]))
+    flagged = [v["value"] for v in values if v["flagged"]]
+    result = {"column": col, "flagged_values": flagged, "values": values,
+              "min_p_value": values[0]["p_value"], "min_p_at": values[0]["value"]}
+    if flagged:
+        kept = [r for r in rows if ((r[col] or "").strip() or "(空)") not in flagged]
+        result["excluded_share"] = 1 - len(kept) / len(rows)
+        result["p_after_exclusion"] = _srm_p(_group_counts(kept, variant_col, groups), allocation) if kept else None
+    return result
+
+
+def _fmt_values(col: str, values: list[str]) -> str:
+    return f"{col} ∈ {{{'、'.join(values)}}}"
+
+
+def _excluded_profile(spec: dict, rows: list[dict], kept: list[dict], best: dict) -> list[dict]:
+    """被排除的用户和其余用户在主指标上差多少，以及这会把组间差异往哪个方向推。"""
+    ctx = spec["_csv"]
+    vc, control = ctx["variant_col"], spec["control"]
+    kept_ids = {id(r) for r in kept}
+    dropped = [r for r in rows if id(r) not in kept_ids]
+    over = [v for v in best["values"] if v["flagged"]]
+    counts = {g: sum(v["counts"][g] for v in over) for g in spec["groups"]}
+    total = sum(counts.values()) or 1
+    heavy = max(counts, key=lambda g: counts[g] / total - spec["groups"][g]["users"] / sum(x["users"] for x in spec["groups"].values()))
+    out = []
+    for m in ctx["templates"]:
+        if m["role"] != "primary" or m["type"] == "ratio":
+            continue
+        parse = sio.parse_flag if m["type"] == "proportion" else sio.parse_number
+
+        def mean(part: list[dict]) -> float | None:
+            vals = [x for x in (parse(r[m["column"]], m["column"]) for r in part) if x is not None]
+            return sum(vals) / len(vals) if vals else None
+
+        x, y = mean(dropped), mean(kept)
+        if x is None or y is None:
+            continue
+        fmt = (lambda v: viz.fmt_pct(v, 1)) if m["type"] == "proportion" else (lambda v: viz.fmt_num(v))
+        item = {"metric": m["name"], "excluded_value": x, "kept_value": y, "concentrated_in": heavy}
+        text = f"被排除用户的 {m['name']} 为 {fmt(x)}，其余用户为 {fmt(y)}；他们集中在 {heavy} 组"
+        if len(spec["groups"]) == 2 and x != y:
+            # 集中在对照组且数值更低 → 对照组被拉低 → 实验组减对照组的差异被高估
+            inflated = (x < y) == (heavy == control)
+            item["bias"] = "overstated" if inflated else "understated"
+            text += f"，把 {heavy} 组的 {m['name']} {'拉低' if x < y else '抬高'}，原始结果里实验组减对照组的差异因此被{'高估' if inflated else '低估'}"
+        item["summary"] = text
+        out.append(item)
+    return out
+
+
+def localize_srm(spec: dict, allocation: dict) -> dict:
+    """SRM 失败时逐列拆分样本比例，找出排除后能让 SRM 消失的最小取值集合。"""
+    ctx = spec["_csv"]
+    rows, vc, groups = ctx["rows"], ctx["variant_col"], list(spec["groups"])
+    columns = [_scan_column(rows, vc, col, groups, allocation) for col in _segment_columns(rows, ctx["skip"])]
+    candidates = [c for c in columns if c["flagged_values"] and c["p_after_exclusion"] is not None
+                  and c["p_after_exclusion"] >= SRM_ALPHA and c["excluded_share"] <= SEGMENT_MAX_EXCLUDED]
+    out = {"columns_checked": [c["column"] for c in columns], "columns": columns}
+    if not columns:
+        out.update({"status": "no_columns", "summary": "CSV 里没有可用于拆分的低基数列（如端、版本、渠道），无法自动定位失衡来源"})
+        return out
+    if not candidates:
+        flagged = [c["column"] for c in columns if c["flagged_values"]]
+        out.update({"status": "diffuse",
+                    "summary": "排除任何单列的失衡取值都不能让 SRM 消失（或要排除超过一半用户），"
+                               "失衡不集中在 " + "、".join(out["columns_checked"]) + " 的某几个取值上，优先排查分流服务本身和日志整体丢失"
+                               + (f"；失衡取值较多的列：{'、'.join(flagged)}" if flagged else "")})
+        return out
+
+    best = min(candidates, key=lambda c: (c["excluded_share"], -c["p_after_exclusion"]))
+    kept = [r for r in rows if ((r[best["column"]] or "").strip() or "(空)") not in best["flagged_values"]]
+    label = _fmt_values(best["column"], best["flagged_values"])
+    missing = [f"{v['value']} 缺 {'、'.join(v['missing_groups'])} 组" for v in best["values"] if v["missing_groups"]]
+    out.update({
+        "status": "localized", "column": best["column"], "values": best["flagged_values"],
+        "excluded_users": len(rows) - len(kept), "excluded_share": best["excluded_share"],
+        "p_after_exclusion": best["p_after_exclusion"],
+        "summary": f"排除 {label}（{viz.fmt_pct(best['excluded_share'], 1)} 用户）后 SRM p={best['p_after_exclusion']:.2g}，失衡消失"
+                   + (f"；{'，'.join(missing)}" if missing else ""),
+    })
+
+    # 排除后复查其他列：只是被这几个取值连带的偏斜会消失，仍然失衡的列说明还有第二个来源
+    after_cols = [_scan_column(kept, vc, c["column"], groups, allocation) for c in columns if c["column"] != best["column"]]
+    still = [c for c in after_cols if c["flagged_values"]]
+    explained = [c["column"] for c in columns if c["column"] != best["column"] and c["flagged_values"]
+                 and c["column"] not in {s["column"] for s in still}]
+    after = {"columns": [{"column": c["column"], "flagged_values": c["flagged_values"],
+                          "min_p_value": c["min_p_value"], "min_p_at": c["min_p_at"]} for c in after_cols],
+             "explained_columns": explained, "still_skewed": [_fmt_values(c["column"], c["flagged_values"]) for c in still]}
+    notes = []
+    for col in explained:
+        rest = next(c for c in after_cols if c["column"] == col)
+        residual = (f"，但 {col}={rest['min_p_at']} 仍有轻微偏斜（p={rest['min_p_value']:.2g}），重做实验时继续监控"
+                    if rest["min_p_value"] < 0.05 else "")
+        notes.append(f"{col} 的偏斜主要是被 {best['column']} 连带的，排除后降到阈值以下{residual}")
+    if still:
+        notes.append(f"排除后仍失衡：{'；'.join(after['still_skewed'])}，还有第二个来源")
+    after["summary"] = "；".join(notes) or f"排除后其他列都没有失衡取值"
+
+    out["excluded_profile"] = _excluded_profile(spec, rows, kept, best)
+
+    # 在剩余样本上重算指标，只用于判断原结论有多少来自失衡，不能当上线依据
+    try:
+        sub_groups = {g: {"users": n} for g, n in _group_counts(kept, vc, groups).items()}
+        sub_spec = {"control": spec["control"], "groups": sub_groups, "allocation": spec.get("allocation"),
+                    "metrics": _csv_metrics(kept, vc, sub_groups, ctx["templates"], ctx["cuped"])}
+        if spec.get("alpha"):
+            sub_spec["alpha"] = spec["alpha"]
+        sub = analyze(sub_spec)
+        after["comparisons"] = [{k: c.get(k) for k in ("metric", "role", "treatment", "control_value", "treatment_value",
+                                                        "abs_diff", "rel_lift", "p_value", "significant", "direction")}
+                                for c in sub["comparisons"]]
+        after["note"] = "只在剩余样本上重算，用于判断原来的差异有多少来自分流失衡；剩余样本不代表全体用户，不能作为上线依据"
+    except SystemExit as exc:
+        after["note"] = f"剩余样本无法重算指标：{exc}"
+    out["after_exclusion"] = after
+    return out
+
+
 # ---------------------------------------------------------------------------
 # 输入
 # ---------------------------------------------------------------------------
@@ -340,34 +513,17 @@ def _ratio_data(rows: list[dict], variant_col: str, groups: dict, numerator: str
     return data
 
 
-def load_csv(args: argparse.Namespace) -> dict:
-    metrics = ([_parse_metric(m, "primary") for m in args.metric]
-               + [_parse_metric(m, "secondary") for m in args.secondary]
-               + [_parse_metric(m, "guardrail") for m in args.guardrail])
-    if not metrics:
-        raise SystemExit("CSV 模式至少需要一个 --metric")
-    cuped = dict(item.split("=", 1) for item in args.cuped)
-
-    rows = sio.read_csv(args.csv)
-    if not rows or args.variant_col not in rows[0]:
-        raise SystemExit(f"CSV 为空或缺少分组列：{args.variant_col}")
-    rows = [row for row in rows if (row[args.variant_col] or "").strip()]
-    if not rows:
-        raise SystemExit(f"分组列 {args.variant_col} 全部为空")
-
-    groups: dict[str, dict] = {}
-    for row in rows:
-        groups.setdefault(row[args.variant_col], {"users": 0})["users"] += 1
-    control = args.control or sorted(groups)[0]
-    if control not in groups:
-        raise SystemExit(f"--control {control} 不在分组列取值中：{sorted(groups)}")
-
-    for metric in metrics:
+def _csv_metrics(rows: list[dict], variant_col: str, groups: dict, templates: list[dict], cuped: dict) -> list[dict]:
+    """按行计算各指标的分组汇总；templates 不会被修改，便于在子集上重算。"""
+    metrics = []
+    for template in templates:
+        metric = dict(template)
+        metrics.append(metric)
         column = metric["column"]
         if column not in rows[0]:
             raise SystemExit(f"CSV 缺少指标列：{column}")
         if metric["type"] == "ratio":
-            metric["data"] = _ratio_data(rows, args.variant_col, groups, column, metric["denominator"])
+            metric["data"] = _ratio_data(rows, variant_col, groups, column, metric["denominator"])
             continue
         parse = sio.parse_flag if metric["type"] == "proportion" else sio.parse_number
 
@@ -377,7 +533,7 @@ def load_csv(args: argparse.Namespace) -> dict:
         covariate = cuped.get(column)
         if covariate and metric["type"] != "mean":
             raise SystemExit(f"CUPED 只用于均值指标：{column}")
-        pairs = [(row[args.variant_col], number(row[column]), sio.parse_number(row[covariate], covariate) if covariate else None) for row in rows]
+        pairs = [(row[variant_col], number(row[column]), sio.parse_number(row[covariate], covariate) if covariate else None) for row in rows]
         pairs = [p for p in pairs if p[1] is not None and (not covariate or p[2] is not None)]
 
         if covariate:
@@ -410,6 +566,33 @@ def load_csv(args: argparse.Namespace) -> dict:
                 std = math.sqrt(sum((v - mean) ** 2 for v in vs) / (len(vs) - 1))
                 data[name] = {"mean": mean, "std": std, "n": len(vs)}
         metric["data"] = data
+    return metrics
+
+
+def load_csv(args: argparse.Namespace) -> dict:
+    metrics = ([_parse_metric(m, "primary") for m in args.metric]
+               + [_parse_metric(m, "secondary") for m in args.secondary]
+               + [_parse_metric(m, "guardrail") for m in args.guardrail])
+    if not metrics:
+        raise SystemExit("CSV 模式至少需要一个 --metric")
+    cuped = dict(item.split("=", 1) for item in args.cuped)
+
+    rows = sio.read_csv(args.csv)
+    if not rows or args.variant_col not in rows[0]:
+        raise SystemExit(f"CSV 为空或缺少分组列：{args.variant_col}")
+    rows = [row for row in rows if (row[args.variant_col] or "").strip()]
+    if not rows:
+        raise SystemExit(f"分组列 {args.variant_col} 全部为空")
+
+    groups: dict[str, dict] = {}
+    for row in rows:
+        groups.setdefault(row[args.variant_col], {"users": 0})["users"] += 1
+    control = args.control or sorted(groups)[0]
+    if control not in groups:
+        raise SystemExit(f"--control {control} 不在分组列取值中：{sorted(groups)}")
+
+    templates = [dict(m) for m in metrics]
+    metrics = _csv_metrics(rows, args.variant_col, groups, templates, cuped)
 
     allocation = None
     if args.allocation:
@@ -421,6 +604,10 @@ def load_csv(args: argparse.Namespace) -> dict:
         "name": args.name or os.path.splitext(os.path.basename(args.csv))[0],
         "control": control, "groups": groups, "metrics": metrics,
         "allocation": allocation, "days": args.days, "planned_days": args.planned_days,
+        # 只在内存里使用：SRM 失败时按维度定位失衡来源
+        "_csv": {"rows": rows, "variant_col": args.variant_col, "templates": templates, "cuped": cuped,
+                 "skip": {args.variant_col, *(m["column"] for m in templates),
+                          *(m["denominator"] for m in templates if m.get("denominator")), *cuped.values()}},
     }
 
 
@@ -440,6 +627,8 @@ def analyze(spec: dict) -> dict:
         raise SystemExit(f"分流比例缺少分组：{'、'.join(missing)}（现有：{'、'.join(allocation)}）")
     srm = srm_test(groups, allocation)
     srm["allocation_assumed"] = not spec.get("allocation")
+    if srm["status"] == "fail" and spec.get("_csv") and not _allocation_unknown(srm):
+        srm["localization"] = localize_srm(spec, allocation)
 
     comparisons = []
     for metric in spec["metrics"]:
@@ -504,7 +693,8 @@ def build_checks(spec: dict, srm: dict, comparisons: list[dict], alpha: float) -
     checks.append({
         "id": "srm", "status": "warn" if unknown else srm["status"],
         "title": "未提供分流比例，无法判断样本是否失衡" if unknown else "样本比例（SRM）" + ("正常" if srm["status"] == "pass" else "异常：分流或数据管道有问题"),
-        "detail": f"实际占比 {shares}；卡方 p={srm['p_value']:.4g}（阈值 {SRM_ALPHA}）",
+        "detail": f"实际占比 {shares}；卡方 p={srm['p_value']:.4g}（阈值 {SRM_ALPHA}）"
+                  + (f"。定位：{srm['localization']['summary']}" if srm.get("localization") else ""),
     })
 
     days, planned = spec.get("days"), spec.get("planned_days")
@@ -597,10 +787,31 @@ def build_verdict(spec: dict, srm: dict, comparisons: list[dict], checks: list[d
                                "如果设计就是均分，这是严重的分流异常，不要解读任何指标"]}
 
     if srm["status"] == "fail":
+        reasons = [f"样本比例显著偏离预期（p={srm['p_value']:.2g}），说明分流、曝光记录或数据过滤存在系统性问题"]
+        steps = ["不要解读任何指标差异", "按分流日志、客户端版本、渠道、日期拆分样本比例，定位哪里丢了用户",
+                 "修复后重新开始实验，不要沿用已有数据"]
+        loc = srm.get("localization")
+        if loc and loc["status"] == "localized":
+            label = _fmt_values(loc["column"], loc["values"])
+            after = loc.get("after_exclusion", {})
+            reasons.append(f"失衡来源：{loc['summary']}")
+            reasons.extend(p["summary"] for p in loc.get("excluded_profile", []))
+            if after.get("summary"):
+                reasons.append(after["summary"])
+            steps[1] = f"查 {label} 的用户为什么在各组分布不均：新版本功能不兼容、曝光埋点缺失、还是取数时被过滤"
+            redo = after.get("comparisons", [])
+            primary = [c for c in redo if c["role"] == "primary"]
+            if primary:
+                text = "，".join(f"{c['metric']} {_pct(c['rel_lift'])}（p={c['p_value']:.2g}）" for c in primary)
+                steps.insert(2, f"排除这些取值后主指标为 {text}，可用来判断原差异有多少来自失衡，但不能作为上线依据")
+            bad = [c for c in redo if c["role"] == "guardrail" and c["direction"] == "worsened"]
+            if bad:
+                text = "，".join(f"{c['metric']} {_pct(c['rel_lift'])}（p={c['p_value']:.2g}）" for c in bad)
+                steps.insert(3, f"排除后护栏仍显著恶化：{text}，重新实验时要单独盯住")
+        elif loc:
+            reasons.append(loc["summary"])
         return {"code": "invalid_srm", "level": "bad", "title": "实验分流异常（SRM），结果不可信",
-                "reasons": [f"样本比例显著偏离预期（p={srm['p_value']:.2g}），说明分流、曝光记录或数据过滤存在系统性问题"],
-                "next_steps": ["不要解读任何指标差异", "按分流日志、客户端版本、渠道、日期拆分样本比例，定位哪里丢了用户",
-                               "修复后重新开始实验，不要沿用已有数据"]}
+                "reasons": reasons, "next_steps": steps}
 
     worsened_guard = [c for c in guardrails if c["direction"] == "worsened"]
     if worsened_guard:
@@ -669,6 +880,26 @@ def _value_fmt(c: dict):
     if c["type"] == "proportion" or (c["type"] == "ratio" and abs(c["control_value"]) <= 1):
         return lambda v: viz.fmt_pct(v, 2)
     return lambda v: viz.fmt_num(v, 2)
+
+
+def _localization_blocks(loc: dict | None) -> list[str]:
+    if not loc:
+        return []
+    blocks = [viz.paragraph("失衡定位：" + loc["summary"])]
+    if loc["status"] != "localized":
+        return blocks
+    best = next(c for c in loc["columns"] if c["column"] == loc["column"])
+    groups = list(best["values"][0]["counts"])
+    blocks.append(viz.table(
+        [loc["column"], "用户数", *[f"{g} 占比" for g in groups], "p 值", "失衡"],
+        [[v["value"], viz.fmt_num(v["users"]), *[viz.fmt_pct(v["group_shares"][g], 1) for g in groups],
+          f"{v['p_value']:.2g}", "是" if v["flagged"] else ""] for v in best["values"]],
+        numeric=tuple(range(1, len(groups) + 3)),
+    ))
+    after = loc.get("after_exclusion", {})
+    if after.get("summary"):
+        blocks.append(viz.paragraph(after["summary"]))
+    return blocks
 
 
 def render_html(result: dict) -> str:
@@ -748,7 +979,7 @@ def render_html(result: dict) -> str:
         [[g["group"], viz.fmt_num(g["observed"]), viz.fmt_num(round(g["expected"])), viz.fmt_pct(g["observed_share"], 1),
           viz.fmt_pct(g["expected_share"], 1)] for g in srm["groups"]],
         numeric=(1, 2, 3, 4),
-    ), viz.paragraph(
+    ), *_localization_blocks(srm.get("localization")), viz.paragraph(
         "方法说明：比例指标用双样本 z 检验，相对变化区间用对数比的 delta 方法；均值指标用 Welch t 检验；比率指标用 delta 方法估计方差；"
         "SRM 用卡方拟合优度检验（p < 0.001 判定异常）；多个主指标比较用 Holm 校正。"
     )))

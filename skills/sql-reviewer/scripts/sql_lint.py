@@ -22,6 +22,17 @@ import sskit_io as sio  # noqa: E402
 DIALECTS = ("hive", "spark", "flink", "clickhouse", "mysql", "postgres", "trino", "doris", "starrocks", "generic")
 INTEGER_DIVISION = {"postgres", "trino"}
 DIVIDE_BY_ZERO_SENSITIVE = {"postgres", "trino", "clickhouse", "mysql"}
+DIVIDE_BY_ZERO_BEHAVIOR = {
+    "trino": "整数相除会报错 Division by zero，浮点相除得到 Infinity 或 NaN",
+    "postgres": "会直接报错 division by zero",
+    "clickhouse": "得到 inf 或 nan",
+    "mysql": "返回 NULL（严格模式下写入语句会报错）",
+}
+# 不做 varchar 与 date 隐式转换的引擎：类型不一致直接报错
+STRICT_TYPES = {"trino", "postgres"}
+DATE_FUNCS = {"date_add", "date_sub", "date_trunc", "date", "from_iso8601_date", "date_parse", "to_date",
+              "current_date", "last_day_of_month", "adddate", "subdate"}
+COMPARE_OPS = {"=", "==", "!=", "<>", "<", "<=", ">", ">="}
 PARTITION_NAMES = {"dt", "ds", "pt", "p_date", "partition_date", "stat_date", "biz_date"}
 JOIN_WORDS = {"left", "right", "full", "inner", "cross", "semi", "anti", "outer", "join", "natural", "global", "any", "asof"}
 CLAUSES = {"where", "group", "having", "order", "limit", "qualify", "window", "union", "except", "intersect",
@@ -296,6 +307,7 @@ class Analyzer:
             self._where_rules(scope)
             self._partition_rules(scope, any_filtered)
             self._fanout_rule(scope)
+        self._date_type_rules()
         self.findings.sort(key=lambda f: (SEVERITY_ORDER[f["severity"]], f["line"]))
 
     def _source_filtered(self, scope: dict, source: dict) -> bool:
@@ -338,7 +350,89 @@ class Analyzer:
         if self.dialect in INTEGER_DIVISION and counts_denominator and counts_numerator:
             self.add("integer_division", "P0", t.line, f"{self.dialect} 中两个 COUNT 相除是整数除法，转化率会被截断成 0", "分子乘 1.0 或 CAST 成 DECIMAL")
         if self.dialect in DIVIDE_BY_ZERO_SENSITIVE and counts_denominator and not guarded:
-            self.add("divide_by_zero", "P2", t.line, "分母可能为 0", "用 NULLIF(分母, 0) 保护", "low")
+            self.add("divide_by_zero", "P2", t.line,
+                     f"分母 COUNT 只有在分组内该字段全为 NULL 时才是 0（常见于 LEFT JOIN 的右表字段），此时{DIVIDE_BY_ZERO_BEHAVIOR[self.dialect]}；分子为 NULL 时结果直接是 NULL，不会报错",
+                     "用 NULLIF(分母, 0) 保护", "low")
+
+    def _date_literal(self, t: Token) -> bool:
+        return t.kind == "str" and (bool(DATE_LITERAL.match(t.text)) or "${" in t.text or t.text == "__param__")
+
+    def _string_date_columns(self) -> dict[str, tuple[str, str]]:
+        """找出按字符串使用的日期列：和 'YYYY-MM-DD' 字面量比较，或被 CAST 成 date。返回 列名 → (原写法, 证据)。"""
+        tok, out = self.tok, {}
+        for i, t in enumerate(tok):
+            if t.kind != "word":
+                continue
+            column = t.low.split(".")[-1]
+            nxt = tok[i + 1] if i + 1 < len(tok) else None
+            if nxt is None or column in out:
+                continue
+            if nxt.text in COMPARE_OPS and i + 2 < len(tok) and self._date_literal(tok[i + 2]):
+                out[column] = (t.text, f"第 {t.line} 行和字符串 '{tok[i + 2].text}' 比较")
+            elif nxt.low == "between" and i + 2 < len(tok) and self._date_literal(tok[i + 2]):
+                out[column] = (t.text, f"第 {t.line} 行和字符串 '{tok[i + 2].text}' 比较")
+            elif i >= 2 and tok[i - 1].text == "(" and tok[i - 2].low == "cast" and nxt.low == "as" \
+                    and i + 2 < len(tok) and tok[i + 2].low in ("date", "timestamp"):
+                out[column] = (t.text, f"第 {t.line} 行被 CAST 成 {tok[i + 2].low}")
+        return out
+
+    def _date_expr(self, j: int, end: int) -> bool:
+        """从 j 开始的表达式是否返回 date/timestamp（只看最外层）。"""
+        if j >= end:
+            return False
+        t = self.tok[j]
+        nxt = self.tok[j + 1] if j + 1 < end else None
+        if t.low in ("date", "timestamp") and nxt is not None and nxt.kind == "str":
+            return True
+        if t.low in ("current_date", "current_timestamp", "now"):
+            return True
+        if nxt is not None and nxt.text == "(":
+            if t.low in DATE_FUNCS:
+                return True
+            if t.low == "cast":
+                close = self.match.get(j + 1, end)
+                inner = [k for k in range(j + 2, close) if self.depth[k] == self.depth[j + 2] and self.tok[k].low == "as"]
+                return bool(inner) and inner[-1] + 1 < close and self.tok[inner[-1] + 1].low in ("date", "timestamp")
+        return False
+
+    def _date_type_rules(self) -> None:
+        strings = self._string_date_columns()
+        if not strings:
+            return
+        ranges = []
+        for scope in self.scopes:
+            if scope["where"]:
+                ranges.extend(self._predicates(*scope["where"]))
+            for source in scope["sources"]:
+                if source.get("on"):
+                    ranges.extend(self._predicates(*source["on"]))
+        for a, b in ranges:
+            t = self.tok[a]
+            column = t.low.split(".")[-1]
+            if t.kind != "word" or column not in strings or a + 1 >= b:
+                continue
+            op = self.tok[a + 1]
+            if op.low == "between":
+                ands = [k for k in range(a + 2, b) if self.tok[k].low == "and" and self.depth[k] == self.depth[a]]
+                operands = [a + 2] + [k + 1 for k in ands[:1]]
+            elif op.text in COMPARE_OPS:
+                operands = [a + 2]
+            else:
+                continue
+            if not any(self._date_expr(j, b) for j in operands):
+                continue
+            seen_as, evidence = strings[column]
+            where = (evidence if seen_as.lower() == t.low else f"同名列 {seen_as} {evidence}") + "；这是从 SQL 写法推断的，表结构里的类型需要确认"
+            confidence = "high" if seen_as.lower() == t.low or column in self.partition_cols else "low"
+            if self.dialect in STRICT_TYPES:
+                self.add("string_date_mismatch", "P0", t.line,
+                         f"{t.text} 按字符串使用（{where}），这里却和日期表达式比较；{self.dialect} 不会把 varchar 隐式转成 date，查询会直接报类型错误",
+                         f"两边统一成同一类型：把日期表达式格式化回字符串（如 format_datetime(…, 'yyyy-MM-dd') 或 CAST(… AS varchar)），或把 {t.text} CAST 成 date（分区列被包住会影响分区裁剪）",
+                         confidence)
+            else:
+                self.add("string_date_mismatch", "P2", t.line,
+                         f"{t.text} 按字符串使用（{where}），这里和日期表达式比较，依赖隐式类型转换，不同引擎结果和分区裁剪行为不一致",
+                         "两边统一成同一类型再比较", "low")
 
     def _join_rules(self, scope: dict) -> None:
         sources = scope["sources"]
@@ -396,6 +490,11 @@ class Analyzer:
                         self.add("between_day_end", "P1", t.line, f"{t.text} <= 日期只包含当天 00:00:00，当天数据几乎全部漏掉", "改成 < 次日")
                 if t.kind == "word" and t.low.split(".")[-1] in self.partition_cols and k + 2 < len(words) and words[k + 1].text == "=" and words[k + 2].kind == "num":
                     self.add("partition_type_mismatch", "P1", t.line, f"分区字段 {t.text} 用数字比较，字符串分区会发生隐式转换，分区裁剪可能失效", "用字符串字面量比较")
+            # 形如 “列 比较符 表达式” 时，右侧函数作用在比较值上，不影响左侧列的分区裁剪
+            value_side = a + 1 < b and self.tok[a].kind == "word" and self.tok[a + 1].text != "(" \
+                and (self.tok[a + 1].text in COMPARE_OPS or self.tok[a + 1].low == "between")
+            if value_side:
+                continue
             for k in range(a, b - 1):
                 t = self.tok[k]
                 if t.kind == "word" and self.tok[k + 1].text == "(" and t.low not in NOT_FUNCTIONS:

@@ -39,7 +39,8 @@
 
 ## Trino / Presto
 
-- 整数相除结果被截断，和 PostgreSQL 一样要转换类型。
+- 整数相除结果被截断，和 PostgreSQL 一样要转换类型。整数除以 0 报 `Division by zero`，浮点除以 0 得到 `Infinity` 或 `NaN`；分子是 NULL 时结果直接是 NULL。
+- 不做 varchar 和 date 的隐式转换。Hive 迁移过来的字符串分区 `dt` 和 `date_add(…)`、`cast(… as date)`、`date '…'` 比较会报 `Cannot apply operator`。脚本规则 `string_date_mismatch` 在 trino / postgres 下按 P0 报，在 Hive / Spark 下只提示隐式转换。修法是两边统一类型，优先把日期表达式格式化回字符串，避免分区列被函数包住。
 - 分区谓词要写在能下推的位置，分布式 Join 注意构建侧大小。
 
 ## Doris / StarRocks

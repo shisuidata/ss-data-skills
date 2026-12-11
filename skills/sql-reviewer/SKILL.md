@@ -100,7 +100,7 @@ python3 scripts/sql_lint.py check --sql query.sql --dialect spark --partition-co
 
 全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。接入 CI 时加 `--fail-on P0`。
 
-脚本能发现左连接被 WHERE 变成内连接、`= NULL`、缺关联条件、`NOT IN` 子查询、窗口函数缺排序、时间边界漏数、分区裁剪失效等写法。`confidence=low` 的结果依赖表结构，必须结合表结构确认。脚本没有发现问题，不代表口径正确，业务逻辑仍要按审查流程看。
+脚本能发现左连接被 WHERE 变成内连接、`= NULL`、缺关联条件、`NOT IN` 子查询、窗口函数缺排序、时间边界漏数、分区裁剪失效、字符串分区和日期表达式比较（Trino、PostgreSQL 会直接报错）等写法。`confidence=low` 的结果依赖表结构，必须结合表结构确认。脚本没有发现问题，不代表口径正确，业务逻辑仍要按审查流程看。
 
 ## 输出格式
 
@@ -145,6 +145,7 @@ python3 scripts/sql_lint.py check --sql query.sql --dialect spark --partition-co
 - Flink：状态大小、时间语义、Watermark、乱序、去重状态、Upsert 语义
 - ClickHouse：分区键、排序键、FINAL、去重表引擎、分布式表
 - MySQL/PostgreSQL：索引、执行计划、隐式类型转换、锁和临时表
+- Trino/Presto：整数除法、varchar 与 date 不隐式转换（字符串分区和日期函数比较会报错）
 
 其他引擎（Trino、Doris、StarRocks、dbt）和更多细节见 [引擎注意事项](references/engine-notes.md)。
 
@@ -154,7 +155,8 @@ python3 scripts/sql_lint.py check --sql query.sql --dialect spark --partition-co
 
 - 先给结论，再列问题
 - 说明问题为什么会影响结果或性能
-- 区分确定问题和基于缺失信息的风险
+- 区分确定问题和基于缺失信息的风险：Join 是否真的放大，要看 WHERE 过滤后右表在关联键上是否仍是一对多。过滤后每个键只剩一行时，只能写成“过滤条件变了就会放大”的潜在风险，不能标成已发生的 P0
+- 按实际后果定级：会报错、算错的问题排在前面，只在少数边界情况下才出现的问题（例如 COUNT 分母为 0）不要升到 P0
 - 能改写时给出可运行方向的 SQL
 - 不因为缺少表结构就假装知道字段唯一性或数据分布
 - 能执行代码时运行静态检查，并逐条确认 `confidence=low` 的结果

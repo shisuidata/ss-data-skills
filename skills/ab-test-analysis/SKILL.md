@@ -74,9 +74,9 @@ metadata:
      --cuped gmv=pre_gmv --days 14 --html ab_report.html
    ```
 
-   脚本输出 JSON：`srm`、`comparisons`、`checks`、`verdict`。`verdict` 是规则给出的**最低结论**，不能比它更乐观。
+   脚本输出 JSON：`srm`、`comparisons`、`checks`、`verdict`。`verdict` 是规则给出的**最低结论**，不能比它更乐观。CSV 模式下 SRM 失败时，`srm.localization` 会给出失衡来自哪一列的哪些取值、排除后其他列的偏斜是否随之消失，读法见有效性检查清单。
 
-   CSV 可以是 UTF-8 或 GBK，比例列支持 0/1、true/false、是/否、Y/N。非均分实验加 `--allocation A=0.9,B=0.1`；比率指标写成 `clicks/views:ratio`。全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
+   `--metric` 只放用户指定的主指标，主指标会做 Holm 校正，也决定结论；用户没提的指标（例如 GMV）放 `--secondary`。CSV 可以是 UTF-8 或 GBK，比例列支持 0/1、true/false、是/否、Y/N。非均分实验加 `--allocation A=0.9,B=0.1`；比率指标写成 `clicks/views:ratio`。全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 3. **逐项检查有效性**：对照 [有效性检查清单](references/validity-checklist.md)，补充脚本无法判断的风险（污染、新奇效应、大促、版本发布、埋点变更）。
 4. **形成决策**：在脚本结论基础上加入业务判断：收益是否覆盖成本、风险是否可控。
 5. **交付**：Markdown 结论 + HTML 报告路径。

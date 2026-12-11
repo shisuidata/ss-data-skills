@@ -625,11 +625,14 @@ def run_checks(data: Data, spec: dict, results: dict) -> list[dict]:
                                "title": f"{owners}的规则「{rule['name']}」用到的值在数据里不存在：{'、'.join(absent)}",
                                "detail": f"{rule['column']} 实际出现的值：{shown}。可能是拼写错了或枚举值变了，这个值等于没起作用。"})
         if rule["op"] in ("ne", "not_in"):
-            blanks = sum(1 for row in data.rows if is_blank(row[rule["column"]]))
-            if blanks:
+            blank_values = [row[rule["column"]] for row in data.rows if is_blank(row[rule["column"]])]
+            if blank_values:
+                empty = sum(1 for v in blank_values if v is None or not v.strip())
+                caveat = (f"其中 {empty} 行是空单元格：CSV 分不出 NULL 和空字符串 ''，这里按 NULL 算；"
+                          f"如果库里存的是 ''，SQL 不会排除它们，结果以库里实际取值为准。") if empty else ""
                 checks.append({"status": "warn", "definition": "、".join(entry["defs"]),
-                               "title": f"{owners}的规则「{rule['name']}」会把 {blanks} 行空值一起排除",
-                               "detail": f"SQL 里 {rule['column']} {'!=' if rule['op'] == 'ne' else 'NOT IN'} … 对 NULL 不成立。空值行要保留的话，要写成 ({rule['column']} IS NULL OR …)。"})
+                               "title": f"{owners}的规则「{rule['name']}」会把 {len(blank_values)} 行空值一起排除",
+                               "detail": f"SQL 里 {rule['column']} {'!=' if rule['op'] == 'ne' else 'NOT IN'} … 对 NULL 不成立。空值行要保留的话，要写成 ({rule['column']} IS NULL OR …)。" + caveat})
     for d in spec["defs"].values():
         for part, agg in d["parts"].items():
             if agg["agg"] == "sum":

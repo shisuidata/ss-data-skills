@@ -97,6 +97,8 @@ def cmd_impact(args: argparse.Namespace) -> int:
         close = [n for n in names if table.lower() in n.lower() or n.lower() in table.lower()][:8]
         raise SystemExit(f"血缘里找不到 {table}。相近名称：{close or names[:8]}")
     kind, label = CHANGES[args.change]
+    writers = _sql_writers(args.sql) if args.sql and column else {}
+    excluded, evidence = [], {}
     seen: dict[str, dict] = {}
     cycles = set()
     queue = deque([(table, [table], 0)])
@@ -106,6 +108,12 @@ def cmd_impact(args: argparse.Namespace) -> int:
             if depth == 0 and column and edge["column"] and edge["column"] != column:
                 continue
             child = edge["downstream"]
+            if depth == 0 and column and not edge["column"] and child in writers:
+                hits = _column_use(writers[child], column)
+                if not hits:
+                    excluded.append({"object": child, "reason": f"{writers[child]['file']} 写入 {child} 时没有引用 {column}，也没有 select *"})
+                    continue
+                evidence[child] = hits
             if child in path:
                 cycles.add(" → ".join(path + [child]))
                 continue
@@ -116,6 +124,8 @@ def cmd_impact(args: argparse.Namespace) -> int:
                 level, reason = _level(kind, asset, depth + 1)
                 seen[child] = {"object": child, "type": asset.get("type") or "未知", "owner": asset.get("owner") or "待确认", "importance": asset.get("importance") or "未知",
                                "depth": depth + 1, "path": " → ".join(path + [child]), "level": level, "reason": reason}
+                if child in evidence:
+                    seen[child]["evidence"] = evidence[child][:5]
                 queue.append((child, path + [child], depth + 1))
     impacted = sorted(seen.values(), key=lambda x: (x["level"], x["depth"], x["object"]))
     owners = defaultdict(list)
@@ -131,13 +141,22 @@ def cmd_impact(args: argparse.Namespace) -> int:
         checks.append({"id": "unknown_owner", "status": "warn", "title": f"{len(owners['待确认'])} 个下游没有负责人", "detail": "通知清单不完整，补充资产负责人后重新运行"})
     if cycles:
         checks.append({"id": "cycle", "status": "fail", "title": f"血缘存在 {len(cycles)} 个环", "detail": "；".join(sorted(cycles)[:3])})
+    direct = [e["downstream"] for e in children.get(table, [])]
     if column and not any(e["column"] for e in children.get(table, [])):
-        checks.append({"id": "column_lineage", "status": "warn", "title": "边表没有字段级信息，结果按表级血缘计算", "detail": "实际影响可能小于列表，用 upstream_column 列补充字段级血缘"})
+        checked = [d for d in direct if d in writers]
+        unchecked = [d for d in direct if d not in writers]
+        if checked:
+            checks.append({"id": "column_lineage", "status": "warn" if unchecked else "pass",
+                           "title": f"按 SQL 核对了 {len(checked)} 个直接下游是否引用 {column}，排除 {len(excluded)} 个",
+                           "detail": ("没有 SQL、仍按表级计算：" + "、".join(unchecked)) if unchecked else "第二层以后按表级血缘传导：字段可能被改名（如 AS 别名），需要逐层确认"})
+        else:
+            checks.append({"id": "column_lineage", "status": "warn", "title": "边表没有字段级信息，结果按表级血缘计算",
+                           "detail": "实际影响可能小于列表。用 --sql 传入下游的 SQL 文件按字段核对，或在边表里补 upstream_column"})
     counts = {lv: sum(1 for i in impacted if i["level"] == lv) for lv in ("P0", "P1", "P2", "P3")}
     verdict = ({"level": "bad", "title": f"{label}会直接影响 {counts['P0']} 个关键对象，必须先做兼容方案"} if counts["P0"]
                else ({"level": "warning", "title": f"{label}影响 {counts['P1']} 个对象，需要协调后再上线"} if counts["P1"]
                      else {"level": "info", "title": f"{label}的已知影响较小；未知下游仍需用查询日志确认"}))
-    result = {"target": args.target, "change": args.change, "change_label": label, "summary": counts, "impacted": impacted,
+    result = {"target": args.target, "change": args.change, "change_label": label, "summary": counts, "impacted": impacted, "excluded": excluded,
               "notify": [{"owner": o, "objects": sorted(v)} for o, v in sorted(owners.items())], "recommended_actions": REMEDIATION[kind], "checks": checks, "verdict": verdict,
               "limits": ["只覆盖已知血缘", "没出现在结果里不代表没有下游", "临时 SQL、Excel 和外部系统需要查询日志补充"]}
     text = json.dumps(result, ensure_ascii=False, indent=2)
@@ -172,6 +191,33 @@ def edges_from_sql(text: str) -> tuple[list[tuple[str, str]], list[str]]:
     return sorted(set(out)), sorted(set(notes))
 
 
+def _sql_writers(paths: list[str]) -> dict[str, dict]:
+    """写入目标 → {文件, 语句, 起始行}。注释替换成同样多的换行，行号不偏。"""
+    writers = {}
+    for path in paths:
+        with open(path, encoding=sio.detect_encoding(path)) as handle:
+            text = _COMMENT.sub(lambda m: "\n" * m.group(0).count("\n") or " ", handle.read())
+        pos = 0
+        for statement in re.split(r"(;\s*(?:\n|$))", text):
+            target = _TARGET.search(statement)
+            if target:
+                name = (target.group(1) or target.group(2)).strip('`"')
+                writers[name] = {"file": os.path.basename(path), "sql": statement, "line": text.count("\n", 0, pos) + 1}
+            pos += len(statement)
+    return writers
+
+
+def _column_use(writer: dict, column: str) -> list[str]:
+    """写入下游的 SQL 里引用该字段的位置；select * 或 别名.* 也算引用。"""
+    hits = []
+    word = re.compile(rf"(?<![\w]){re.escape(column)}(?![\w])", re.I)
+    star = re.compile(r"\bselect\s+(?:distinct\s+)?\*|\b\w+\.\*", re.I)
+    for offset, line in enumerate(writer["sql"].split("\n")):
+        if word.search(line) or star.search(line):
+            hits.append(f"{writer['file']} 第 {writer['line'] + offset} 行：{line.strip()[:80]}")
+    return hits
+
+
 def cmd_edges(args: argparse.Namespace) -> int:
     pairs, notes = set(), set()
     for path in args.sql:
@@ -200,6 +246,7 @@ def main() -> int:
     i.add_argument("--target", required=True, help="变更对象：表名，字段级写成 表名:字段名")
     i.add_argument("--change", required=True, choices=sorted(CHANGES), help="变更类型")
     i.add_argument("--max-depth", type=int, help="最多追溯的层数，默认不限")
+    i.add_argument("--sql", action="append", default=[], help="下游的 SQL 文件，可重复；字段级变更时按 SQL 核对直接下游是否引用该字段")
     i.add_argument("--json", help="同时把 JSON 写入文件")
     i.set_defaults(func=cmd_impact)
     e = sub.add_parser("edges", help="从 SQL 文件提取表级血缘")

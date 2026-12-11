@@ -80,15 +80,18 @@ metadata:
 # 从 SQL 文件提取表级血缘（可选）
 python3 scripts/lineage.py edges --sql job_a.sql --sql job_b.sql --out edges.csv
 
-# 计算影响。字段级写成 表名:字段名
+# 计算影响。字段级写成 表名:字段名；有下游 SQL 时一起传入，按字段核对直接下游
 python3 scripts/lineage.py impact --edges edges.csv --assets assets.csv \
-  --target dwd_order_detail_d:old_channel_id --change drop_column
+  --target dwd_order_detail_d:old_channel_id --change drop_column \
+  --sql job_a.sql --sql job_b.sql
 
 # dbt 项目
 python3 scripts/lineage.py impact --manifest target/manifest.json --target fct_orders --change semantic_change
 ```
 
 示例见 `assets/`，全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
+
+`edges` 只提取表级血缘。字段级变更只靠表级血缘会把所有读这张表的任务都算进来，通知范围会过大。传入 `--sql` 后，脚本检查写入每个直接下游的 SQL 是否引用了该字段（`select *` 也算），没引用的放进 `excluded` 并写明原因，引用的附上文件和行号。第二层以后仍按表级传导，因为字段可能被 `AS` 改名，要逐层确认。
 
 结果只覆盖已知血缘。临时 SQL、Excel 和外部系统通常不在血缘里，字段或表下线前要用查询日志核对最近的读取记录。
 
