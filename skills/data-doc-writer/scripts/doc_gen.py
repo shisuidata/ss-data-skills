@@ -187,12 +187,33 @@ def insert_mapping(sql: str, doc: dict) -> dict | None:
                 item["renamed"] = True
                 checks.append({"status": "info", "title": f"{target} 取自 {name}，名字不一致",
                                "detail": "按位置写入不受影响，但文档要写明来源字段，避免找不到口径"})
+        if _zero_filled(expr):
+            item["zero_filled"] = True
         columns.append(item)
-    return {"columns": columns, "checks": checks}
+    zeros = [c["column"] for c in columns if c.get("zero_filled")]
+    if zeros:
+        checks.append({"status": "info", "title": f"{'、'.join(zeros)} 用 coalesce 补 0",
+                       "detail": "关联不上时写 0，0 既可能是当天确实没有，也可能是上游没产出或没关联上；文档要写明这一点"})
+    return {"columns": columns, "checks": checks, "zero_filled": zeros}
 
 
-def merge_sample(doc: dict, path: str) -> list[dict]:
-    """直接读样本 CSV 做简单画像：空值率、取值范围、少量枚举；全空的列单独提示。"""
+def _zero_filled(expr: str) -> bool:
+    """整个表达式就是 coalesce/nvl/ifnull(…, 0)，最后一个参数是 0。"""
+    text = expr.strip()
+    head = re.match(r"(?:coalesce|nvl|ifnull)\s*\(", text, re.I)
+    if not head:
+        return False
+    close = _matching(text, head.end() - 1)
+    tail = text[close + 1:].strip()
+    if tail and not re.fullmatch(r"(?:as\s+)?[\w`\"]+", tail, re.I):
+        return False
+    args = _split_columns(text[head.end():close])
+    return len(args) >= 2 and re.fullmatch(r"0(?:\.0+)?", args[-1].strip()) is not None
+
+
+def merge_sample(doc: dict, path: str, zero_filled: list[str] | None = None) -> list[dict]:
+    """直接读样本 CSV 做简单画像：空值率、取值范围、少量枚举；全空的列单独提示。
+    zero_filled 是 SQL 里补 0 的列，统计这些列同时为 0 的行。"""
     rows = sio.read_csv(path)
     checks = []
     if not rows:
@@ -223,7 +244,32 @@ def merge_sample(doc: dict, path: str) -> list[dict]:
                 notes.append("取值：" + "、".join(distinct) if len(distinct) <= 8 else f"{len(distinct)} 个不同取值")
         col["profile"] = "；".join(filter(None, [col.get("profile"), *notes]))
     doc["rows_profiled"] = len(rows)
+    header = {k.lower(): k for k in rows[0]}
+    zero_cols = [header[c.lower()] for c in zero_filled or [] if c.lower() in header]
+    if len(zero_cols) >= 2:
+        hits = [r for r in rows if all(_is_zero(r[c]) for c in zero_cols)]
+        if hits:
+            detail = ("这些列在 SQL 里补了 0，样本分不清当天没生意还是上游缺数；"
+                      "要么在文档里写明，要么让 SQL 区分（比如保留 NULL 或加标记列）")
+            parts = {c["name"].lower() for c in doc["columns"] if c.get("partition")}
+            key = next((header[c["name"].lower()] for c in doc["columns"]
+                        if not c.get("partition") and c["name"].lower() in header and header[c["name"].lower()] not in zero_cols), None)
+            if key and parts:
+                ids = {r[key] for r in hits}
+                active = {r[key] for r in rows if r[key] in ids and not all(_is_zero(r[c]) for c in zero_cols)}
+                if active:
+                    detail = (f"涉及 {len(ids)} 个 {key}，其中 {len(active)} 个在样本的其他分区有非零数据，"
+                              "某天所有指标同时归零更像上游缺数或没关联上，建议回查当天上游；") + detail
+            checks.append({"status": "warn", "title": f"样本有 {len(hits)} 行（{len(hits) / len(rows):.1%}）{'、'.join(zero_cols)} 全为 0",
+                           "detail": detail})
     return checks
+
+
+def _is_zero(value: str) -> bool:
+    try:
+        return not sio.is_null(value) and float(value.replace(",", "")) == 0
+    except ValueError:
+        return False
 
 
 def viz_num(value: float) -> str:
@@ -329,7 +375,7 @@ def cmd_draft(args: argparse.Namespace) -> int:
     if args.eda:
         merge_eda(doc, args.eda, args.eda_table)
     if args.sample:
-        doc["checks"] += merge_sample(doc, args.sample)
+        doc["checks"] += merge_sample(doc, args.sample, (doc.get("mapping") or {}).get("zero_filled"))
     if not doc["columns"]:
         raise SystemExit("没有解析到任何字段，请检查 DDL 格式")
     content = {"md": to_md, "yaml": to_yaml, "dbt": to_dbt}[args.format](doc)

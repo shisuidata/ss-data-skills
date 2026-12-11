@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import re
+import statistics
 import sys
 from datetime import datetime
 
@@ -65,6 +66,15 @@ class Builder:
             self.add("unique", cols, f"表粒度 {cols} 唯一", BLOCK,
                      f"select count(*) as invalid_count\nfrom (\n  select {cols}\n  from {table}{self.where()}\n  group by {cols}\n  having count(*) > 1\n) t",
                      schema.get("grain_assumption", False), {"columns": grain})
+            across = schema.get("unique_across")
+            if across and self.partition:
+                days, p = across.get("days", 7), self.partition
+                on = " and ".join(f"t.{c} = h.{c}" for c in grain)
+                self.add("unique_across", cols, f"{cols} 不和近 {days} 天的其他分区重复", ALERT,
+                         f"select count(*) as invalid_count\nfrom (\n  select distinct {cols}\n  from {table}{self.where().replace(chr(10), chr(10) + '  ')}\n) t\n"
+                         f"join (\n  select distinct {cols}\n  from {table}\n  where {p} >= date_sub({self.biz_date}, {days}) and {p} < {self.biz_date}\n) h\n  on {on}",
+                         across.get("assumption", "假设一条记录只落在一个分区；补数或改分区字段会产生跨分区重复"),
+                         {"columns": grain, "days": days})
         for col in schema.get("columns") or []:
             self._column(col)
         for logic in schema.get("logic") or []:
@@ -106,18 +116,18 @@ class Builder:
                      + (f"\n  and t.{self.partition} = {self.biz_date}" if self.partition else ""), assumption, {"ref": col["ref"]})
 
     def _volume(self, vol: dict) -> None:
-        """当天行数和历史同类日期的均值比：有周规律时只和同星期几比，避免每个周一、周六都误报。"""
+        """当天行数和历史同类日期的中位数比：有周规律时只和同星期几比，避免每个周一、周六都误报；用中位数，前一次异常不会拉偏基线。"""
         p, table, low, high = self.partition, self.table, vol["low"], vol["high"]
         weekly = vol["mode"] == "same_weekday"
         days = 28 if weekly else 7
         same = f"\n    and pmod(datediff({p}, {self.biz_date}), 7) = 0" if weekly else ""
         sql = (f"with daily as (\n  select {p}, count(*) as n\n  from {table}\n  where {p} >= date_sub({self.biz_date}, {days}) and {p} <= {self.biz_date}\n  group by {p}\n),\n"
-               f"hist as (\n  select avg(n) as n\n  from daily\n  where {p} < {self.biz_date}{same}\n),\n"
+               f"hist as (\n  select percentile(n, 0.5) as n\n  from daily\n  where {p} < {self.biz_date}{same}\n),\n"
                f"today as (\n  select max(n) as n from daily where {p} = {self.biz_date}\n)\n"
                f"select case when h.n is null then 0\n            when coalesce(t.n, 0) < {low} * h.n or coalesce(t.n, 0) > {high} * h.n then 1 else 0 end as invalid_count\n"
                "from hist h cross join today t")
         base = "近 4 周同星期几" if weekly else "近 7 天"
-        self.add("volume", table, f"当天行数是{base}均值的 {low:g} 到 {high:g} 倍", BLOCK, sql, vol.get("assumption", False),
+        self.add("volume", table, f"当天行数是{base}中位数的 {low:g} 到 {high:g} 倍", BLOCK, sql, vol.get("assumption", False),
                  {"mode": vol["mode"], "low": low, "high": high})
 
     def _fluctuation(self, metric: dict) -> None:
@@ -294,6 +304,16 @@ def from_csv(rows: list[dict], table: str, partition: str | None, key: list[str]
                     and len({r[c] for r in rows}) >= 0.95 * len(rows)][:1]
     schema = {"table": table, "partition": partition, "grain": grain, "grain_assumption": False if key else note,
               "columns": columns, "logic": logic}
+    if partition and grain and partition not in grain:
+        where: dict = {}
+        for r in rows:
+            where.setdefault(tuple(r[c] for c in grain), set()).add(r[partition])
+        spread = sum(1 for v in where.values() if len(v) > 1)
+        if spread == 0:
+            schema["unique_across"] = {"days": 7, "assumption": f"样本里 {'、'.join(grain)} 没有跨分区出现过，按一条记录只落一个分区处理；补数或改分区会触发，上线前确认"}
+        else:
+            findings.append({"level": "info", "title": f"{len(where)} 个 {'、'.join(grain)} 中有 {spread} 个出现在多个分区",
+                             "detail": "像快照表或会跨天更新的表，没有生成跨分区唯一规则；如果应该只出现一次，这就是重复"})
     if partition:
         counts = {d: 0 for d in parts}
         for r in rows:
@@ -316,13 +336,73 @@ def from_csv(rows: list[dict], table: str, partition: str | None, key: list[str]
             normal = [v for v in values if abs(v - med) <= 0.35]
             low = round(max(0.3, min(normal) - 0.15), 2)
             high = round(max(normal) + 0.25, 2)
-            schema["volume"] = {"mode": "same_weekday" if weekly else "recent", "low": low, "high": high, "assumption": note}
+            base = "同星期几" if weekly else "近 7 天"
+            basis = (f"由样本推导：{len(values)} 个分区有足够的{base}历史，当天行数与历史中位数之比的中位数 {med:.2f}，"
+                     f"正常分区在 {min(normal):.2f} 到 {max(normal):.2f} 之间；下限取最低值减 0.15（不低于 0.3），"
+                     f"上限取最高值加 0.25，上线前确认")
+            schema["volume"] = {"mode": "same_weekday" if weekly else "recent", "low": low, "high": high, "assumption": basis}
+            odd = {d for d, v in ratios.items() if v < low or v > high}
             for d, v in sorted(ratios.items()):
-                if v < low or v > high:
-                    findings.append({"level": "warn", "title": f"{d} 行数 {counts[d]}，只有历史同类日期均值的 {v:.0%}" if v < low
-                                     else f"{d} 行数 {counts[d]}，是历史同类日期均值的 {v:.0%}",
-                                     "detail": "疑似没导完或重复导入，先确认这一天的数据再上线规则"})
+                if d not in odd:
+                    continue
+                item = {"level": "warn", "title": f"{d} 行数 {counts[d]}，只有历史同类日期中位数的 {v:.0%}" if v < low
+                        else f"{d} 行数 {counts[d]}，是历史同类日期中位数的 {v:.0%}",
+                        "detail": "疑似没导完或重复导入，先确认这一天的数据再上线规则"}
+                if v < low:
+                    shape = _shortfall(rows, partition, d, [p for p in parts if p not in odd], low_card)
+                    if shape:
+                        item["diagnosis"] = shape
+                        item["detail"] = "；".join(shape) + "。先确认这一天的数据再上线规则"
+                findings.append(item)
     return schema, findings
+
+
+TIME_RE = re.compile(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}[ T](\d{1,2}):(\d{2})")
+
+
+def _shortfall(rows: list[dict], partition: str, day: str, normal: list[str], low_card: dict) -> list[str]:
+    """少数据的分区是尾部没导完，还是全天按比例少了；缺的是否集中在某个取值。"""
+    out = []
+    mine = [r for r in rows if r[partition] == day]
+    base = [r for r in rows if r[partition] in set(normal) and r[partition] != day]
+    if not mine or not base:
+        return out
+    filled = {c: [r[c].strip() for r in rows if not sio.is_null(r[c])] for c in rows[0] if c != partition}
+    times = [c for c, v in filled.items() if len(v) >= 0.5 * len(rows) and sum(bool(TIME_RE.match(x)) for x in v) >= 0.9 * len(v)]
+    time_col = max(times, key=lambda c: len(filled[c]), default=None)
+    if time_col:
+        def minutes(r):
+            m = TIME_RE.match(r[time_col].strip())
+            return int(m.group(1)) * 60 + int(m.group(2)) if m else None
+        last = {}
+        for r in base:
+            t = minutes(r)
+            if t is not None:
+                last[r[partition]] = max(last.get(r[partition], 0), t)
+        mine_t = [t for t in map(minutes, mine) if t is not None]
+        base_t = [t for t in map(minutes, base) if t is not None]
+        if last and mine_t and base_t:
+            cut, usual = max(mine_t), min(last.values())
+            if cut < usual - 120:
+                out.append(f"{time_col} 最晚到 {cut // 60:02d}:{cut % 60:02d}，正常分区最早也到 {usual // 60:02d}:{usual % 60:02d}，像尾部没导完")
+            else:
+                late_m = sum(t >= 18 * 60 for t in mine_t) / len(mine_t)
+                late_b = sum(t >= 18 * 60 for t in base_t) / len(base_t)
+                if abs(late_m - late_b) <= 0.08:
+                    out.append(f"{time_col} 覆盖全天，18 点后占 {late_m:.0%}（正常 {late_b:.0%}），像全天按比例少了一部分，不像没跑完；"
+                               "查分片、上游来源或过滤条件")
+    for c, values in low_card.items():
+        drops = []
+        for v in values:
+            share_b = sum(r[c].strip() == v for r in base) / len(base)
+            share_m = sum(r[c].strip() == v for r in mine) / len(mine)
+            if share_b >= 0.05 and share_m < share_b / 2:
+                drops.append(f"{v} 占 {share_m:.0%}（正常 {share_b:.0%}）")
+        if drops:
+            out.append(f"缺的集中在 {c}：" + "、".join(drops))
+    if time_col and len(out) == 1 and "按比例" in out[0]:
+        out[0] += "；各低基数字段的占比也和正常日期接近"
+    return out
 
 
 def _volume_ratios(counts: dict, dates: dict, weekly: bool) -> dict:
@@ -333,7 +413,7 @@ def _volume_ratios(counts: dict, dates: dict, weekly: bool) -> dict:
         else:
             hist = [counts[x] for x in parts[max(0, i - 7):i]]
         if len(hist) >= 2 and sum(hist):
-            out[d] = counts[d] / (sum(hist) / len(hist))
+            out[d] = counts[d] / statistics.median(hist)
     return out
 
 
@@ -348,7 +428,9 @@ def backtest(rules: list[dict], rows: list[dict], schema: dict) -> None:
     for rule in rules:
         kind, spec, bad = rule["type"], rule["spec"], {}
         for d, g in groups.items():
-            if kind == "unique":
+            if kind == "unique_across":
+                n = 0  # 只有样本里没有跨分区重复时才生成这条规则，回放不会触发
+            elif kind == "unique":
                 cols = spec["columns"]
                 seen: dict = {}
                 for r in g:
@@ -377,7 +459,7 @@ def backtest(rules: list[dict], rows: list[dict], schema: dict) -> None:
         if kind == "volume":
             ratios = _volume_ratios(counts, dates, spec["mode"] == "same_weekday")
             bad = {d: round(v, 2) for d, v in ratios.items() if v < spec["low"] or v > spec["high"]}
-        if kind in ("unique", "not_null", "enum", "range", "row_count", "volume") or spec.get("kind"):
+        if kind in ("unique", "unique_across", "not_null", "enum", "range", "row_count", "volume") or spec.get("kind"):
             rule["backtest"] = {"partitions": len(groups), "triggered": sorted(bad), "detail": bad}
 
 

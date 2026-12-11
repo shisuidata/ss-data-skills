@@ -88,7 +88,7 @@ python3 scripts/doc_gen.py draft --ddl table.sql --sql job.sql --sample sample.c
 # 已有 exploratory-data-analysis 的体检结果时，用 --eda eda.json --eda-table orders 代替 --sample
 ```
 
-给了生产 SQL 时，脚本把 `INSERT … SELECT` 的 select 列按位置对到建表列上，写进字段字典的“SQL 来源”一列，并在 `checks` 里报出错位（两列数据存反）、改名和写死为 NULL 的列。给了样本时，补上空值率、取值范围和全空的列。`checks` 里有 fail 时，先把数据问题告诉用户，不要照着错位的数据写字段含义。
+给了生产 SQL 时，脚本把 `INSERT … SELECT` 的 select 列按位置对到建表列上，写进字段字典的“SQL 来源”一列，并在 `checks` 里报出错位（两列数据存反）、改名、写死为 NULL 和用 `coalesce(…, 0)` 补 0 的列。给了样本时，补上空值率、取值范围和全空的列，并统计补 0 的列同时为 0 的行；这些行分不清“当天没有”和“上游缺数”，文档要写明，不要直接解释成没生意。`checks` 里有 fail 时，先把数据问题告诉用户，不要照着错位的数据写字段含义。
 
 `--format` 可选 `md`、`yaml`、`dbt`。给检索系统、语义层或自动化工具用时输出 `yaml` 或 `dbt`。示例 DDL 见 `assets/example_ddl.sql`，全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 
