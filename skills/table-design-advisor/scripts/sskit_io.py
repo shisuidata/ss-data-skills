@@ -202,7 +202,9 @@ def read_xlsx(path: str, sheet: str | None = None) -> tuple[list[str], list[list
 # ---------------------------------------------------------------------------
 
 _FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%Y/%m/%d %H:%M:%S",
-            "%Y/%m/%d %H:%M:%S.%f", "%Y/%m/%d %H:%M", "%Y/%m/%d", "%Y%m%d", "%Y.%m.%d", "%Y年%m月%d日")
+            "%Y/%m/%d %H:%M:%S.%f", "%Y/%m/%d %H:%M", "%Y/%m/%d", "%Y%m%d", "%Y.%m.%d", "%Y年%m月%d日",
+            # 只有年月的写法（月度汇总常见）解析成当月 1 日
+            "%Y-%m", "%Y/%m", "%Y年%m月")
 _OFFSET_RE = re.compile(r"^(.*\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(Z|UTC|[+-]\d{2}(?::?\d{2})?)$", re.I)
 _LONG_FRACTION_RE = re.compile(r"(\.\d{6})\d+")
 
@@ -276,7 +278,7 @@ class TimeParser:
         raw = (text or "").strip()
         value = self.try_parse(raw)
         if value is None and raw:
-            raise SystemExit(f"无法解析时间：{raw}（支持 YYYY-MM-DD HH:MM:SS、ISO 8601 带时区、YYYY/MM/DD、YYYYMMDD、Unix 时间戳）")
+            raise SystemExit(f"无法解析时间：{raw}（支持 YYYY-MM-DD HH:MM:SS、ISO 8601 带时区、YYYY/MM/DD、YYYYMMDD、YYYY-MM、Unix 时间戳）")
         return value
 
     def summary(self) -> dict:

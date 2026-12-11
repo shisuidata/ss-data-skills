@@ -108,24 +108,43 @@ def cmd_check(args: argparse.Namespace) -> int:
         if 0 < len(present) < n:
             miss_rate = sum(y for y, m in zip(y_all, missing) if m) / sum(missing)
             have_rate = sum(y for y, m in zip(y_all, missing) if not m) / len(present)
+            # single_feature_auc 只用非缺失行；缺失本身的信号要单独算
+            miss_auc = auc(y_all, [1.0 if m else 0.0 for m in missing])
+            profile["missing_indicator_auc"] = None if miss_auc is None else max(miss_auc, 1 - miss_auc)
+            profile["positive_rate_missing"], profile["positive_rate_present"] = miss_rate, have_rate
             if abs(miss_rate - have_rate) >= MISSING_GAP:
-                add("P1", name, "missing_leak", f"缺失样本的正例率 {miss_rate:.1%}，非缺失样本 {have_rate:.1%}，缺失本身高度预测标签", "确认缺失是否由结果导致，例如流失后才不再写入")
+                add("P0" if (profile["missing_indicator_auc"] or 0) >= SUSPECT_AUC else "P1", name, "missing_leak",
+                    f"缺失样本的正例率 {miss_rate:.1%}，非缺失样本 {have_rate:.1%}，只用“是否缺失”的 AUC 为 {profile['missing_indicator_auc']:.3f}"
+                    f"（single_feature_auc 只算了非缺失行，会低估这个信号）",
+                    "确认缺失是否由结果导致，例如流失后才删除记录；是的话按预测时间点回溯，不要把缺失当普通取值")
         if OUTCOME_NAME.search(name):
             add("P1", name, "outcome_name", "字段名看起来是结果或事后信息", "确认它在预测时间点是否已经产生")
 
     time_checks = []
     if args.asof_col and feature_time:
         for feature, column in feature_time.items():
-            late = checked = 0
-            for row, _ in usable:
+            late = checked = late_pos = ok_pos = 0
+            for row, y in usable:
                 asof, event = TIME(row[args.asof_col]), TIME(row[column])
                 if asof is None or event is None:
                     continue
                 checked += 1
-                late += int(event > asof)
-            time_checks.append({"feature": feature, "time_column": column, "checked": checked, "after_asof": late})
+                if event > asof:
+                    late += 1
+                    late_pos += y
+                else:
+                    ok_pos += y
+            item = {"feature": feature, "time_column": column, "checked": checked, "after_asof": late}
             if late:
-                add("P0", feature, "time_travel", f"{late} / {checked} 行的特征时间晚于预测时间点，模型用到了未来信息", "按预测时间点重新截断特征窗口")
+                item["positive_rate_after_asof"] = late_pos / late
+            if checked - late:
+                item["positive_rate_before_asof"] = ok_pos / (checked - late)
+            time_checks.append(item)
+            if late:
+                rates = (f"；这些行的正例率 {item['positive_rate_after_asof']:.1%}，其余行 {item['positive_rate_before_asof']:.1%}"
+                         if checked - late else "")
+                add("P0", feature, "time_travel", f"{late} / {checked} 行的特征时间晚于预测时间点，模型用到了未来信息{rates}",
+                    "按预测时间点重新截断特征窗口")
     elif not args.asof_col:
         add("P2", "(整体)", "no_asof", "没有提供预测时间点，无法检查时间穿越", "用 --asof-col 和 --feature-time 补充")
 

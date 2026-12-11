@@ -84,7 +84,7 @@ metadata:
 
 ```bash
 python3 scripts/eval_metrics.py classify --csv preds.csv --label y --score p --baseline-col old_p \
-  --top 0.05,0.2 --benefit-tp 300 --cost-fp 20 --time-col dt --html eval.html
+  --top 0.05,0.2 --benefit-tp 300 --cost-fp 20 --time-col dt --capacity 0.05 --html eval.html
 python3 scripts/eval_metrics.py regress --csv preds.csv --y y --pred yhat --baseline-col old_yhat
 python3 scripts/eval_metrics.py rank --csv preds.csv --query q --relevance r --score s --k 10
 python3 scripts/eval_metrics.py psi --base train.csv --current online.csv --col score
@@ -92,7 +92,7 @@ python3 scripts/eval_metrics.py psi --base train.csv --current online.csv --col 
 
 示例见 `assets/example_predictions.csv`，全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 
-脚本给出置信区间、基线差异、校准、收益最大的阈值和时间稳定性。测试集是否泄露、指标是否匹配业务，脚本判断不了，要按上面的框架审查。没有预测文件时，用用户给的数字审查，并说明无法核算置信区间。
+脚本给出置信区间、基线差异、校准、收益最大的阈值和时间稳定性。业务名单有容量上限（每月只能外呼 5%、每周只能跟进 200 家）时加 `--capacity`：有 `--time-col` 时每期分别取前 N%，`capacity` 里是模型和基线在容量内各命中多少、收益差多少。`best_profit` 不受容量限制，只是理论值。测试集是否泄露、指标是否匹配业务，脚本判断不了，要按上面的框架审查。没有预测文件时，用用户给的数字审查，并说明无法核算置信区间。
 
 ## 输出格式
 

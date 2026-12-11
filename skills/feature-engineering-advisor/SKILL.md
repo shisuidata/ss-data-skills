@@ -86,7 +86,9 @@ python3 scripts/leakage_check.py check --csv features.csv --label churned --asof
 
 示例见 `assets/example_features.csv`，全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 
-脚本检查时间穿越、单特征异常强、缺失与标签强相关和结果类字段名。结果是线索，要结合特征生成时间确认。没有发现问题不能证明没有泄漏，多个特征组合造成的泄漏查不出来。
+`--feature-time 特征=时间列` 只用于能确定对应关系的情况：特征由这个时间列算出，或者和它同时写入。字段说明里没写对应关系时不要猜，可以把时间列映射给它自己（如 `last_login_time=last_login_time`），先查时间列本身有没有晚于预测时点。
+
+脚本检查时间穿越、单特征异常强、缺失与标签强相关和结果类字段名。`single_feature_auc` 只用非缺失行计算，缺失本身的信号看 `missing_indicator_auc`。结果是线索，要结合特征生成时间确认。没有发现问题不能证明没有泄漏，多个特征组合造成的泄漏查不出来。
 
 ## 输出格式
 

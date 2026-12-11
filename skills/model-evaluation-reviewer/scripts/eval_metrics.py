@@ -174,6 +174,40 @@ def _best_profit(labels: list[int], scores: list[float], benefit: float, cost: f
     return best
 
 
+def _capacity(labels: list[int], scores: list[float], baseline: list[float] | None, groups: dict[str, list[int]],
+              share: float, benefit: float | None, cost: float | None) -> dict:
+    """容量约束下的名单：每个时期按分数取前 share（不足 1 人取 1 人），比较模型和基线命中多少、收益多少。"""
+    def pick(values: list[float], ix: list[int]) -> tuple[int, int]:
+        k = max(1, int(round(len(ix) * share)))
+        top = sorted(ix, key=lambda i: -values[i])[:k]
+        return k, sum(labels[i] for i in top)
+
+    def money(k: int, hits: int) -> float | None:
+        return hits * benefit - (k - hits) * cost if benefit is not None and cost is not None else None
+
+    rows, total = [], {"k": 0, "model_hits": 0, "baseline_hits": 0}
+    for period, ix in groups.items():
+        k, hits = pick(scores, ix)
+        row = {"period": period, "k": k, "model_hits": hits, "model_precision": hits / k}
+        total["k"] += k
+        total["model_hits"] += hits
+        if baseline is not None:
+            _, base_hits = pick(baseline, ix)
+            row.update({"baseline_hits": base_hits, "baseline_precision": base_hits / k})
+            total["baseline_hits"] += base_hits
+        rows.append(row)
+    out = {"share": share, "per_period": len(groups) > 1, "by_period": rows, "k": total["k"],
+           "model_hits": total["model_hits"], "model_precision": total["model_hits"] / total["k"],
+           "model_profit": money(total["k"], total["model_hits"])}
+    if baseline is not None:
+        out.update({"baseline_hits": total["baseline_hits"], "baseline_precision": total["baseline_hits"] / total["k"],
+                    "baseline_profit": money(total["k"], total["baseline_hits"]),
+                    "hits_diff": total["model_hits"] - total["baseline_hits"]})
+        if out["model_profit"] is not None:
+            out["profit_diff"] = out["model_profit"] - out["baseline_profit"]
+    return out
+
+
 def cmd_classify(args: argparse.Namespace) -> int:
     rows = sio.read_csv(args.csv)
     _require(rows, [args.label, args.score, args.baseline_col, args.time_col])
@@ -223,18 +257,48 @@ def cmd_classify(args: argparse.Namespace) -> int:
         result["at_threshold"] = _confusion(labels, scores, args.threshold)
     if args.benefit_tp is not None and args.cost_fp is not None:
         result["best_profit"] = _best_profit(labels, scores, args.benefit_tp, args.cost_fp)
+    periods: dict[str, list[int]] = {}
     if args.time_col:
-        periods = defaultdict(list)
+        grouped = defaultdict(list)
         for i, moment in enumerate(times):
             if moment is not None:
                 key = moment.strftime("%Y-%m") if args.time_unit == "month" else f"{moment.isocalendar()[0]}-W{moment.isocalendar()[1]:02d}"
-                periods[key].append(i)
-        stability = [{"period": k, "n": len(ix), "positive_rate": sum(labels[i] for i in ix) / len(ix),
-                      "auc": auc([labels[i] for i in ix], [scores[i] for i in ix])} for k, ix in sorted(periods.items())]
+                grouped[key].append(i)
+        periods = dict(sorted(grouped.items()))
+        stability = []
+        for k, ix in periods.items():
+            item = {"period": k, "n": len(ix), "positive_rate": sum(labels[i] for i in ix) / len(ix),
+                    "auc": auc([labels[i] for i in ix], [scores[i] for i in ix])}
+            if baseline is not None:
+                item["baseline_auc"] = auc([labels[i] for i in ix], [baseline[i] for i in ix])
+            stability.append(item)
         result["by_period"] = stability
         values = [p["auc"] for p in stability if p["auc"] is not None]
         if len(values) >= 2 and max(values) - min(values) > 0.05:
             checks.append({"id": "stability", "status": "warn", "title": f"不同时期 AUC 相差 {max(values) - min(values):.3f}", "detail": "模型表现随时间波动，检查是否存在漂移或测试集构造差异"})
+        behind = [p["period"] for p in stability if p.get("baseline_auc") is not None and p["auc"] is not None and p["auc"] < p["baseline_auc"]]
+        if behind:
+            checks.append({"id": "behind_baseline", "status": "warn", "title": f"{'、'.join(behind)} 的 AUC 低于基线",
+                           "detail": "整体领先可能来自较早的时期，最近的表现才接近上线后的情况；差值是否显著要单独检验"})
+    if args.capacity is not None:
+        if not 0 < args.capacity < 1:
+            raise SystemExit("--capacity 是名单占比，例如 0.05 表示每期取 5%")
+        cap = _capacity(labels, scores, baseline, periods or {"全部": list(range(n))}, args.capacity, args.benefit_tp, args.cost_fp)
+        result["capacity"] = cap
+        if baseline is not None and cap["hits_diff"] < 0:
+            checks.append({"id": "capacity", "status": "warn",
+                           "title": f"按 {viz.fmt_pct(args.capacity, 0)} 容量取名单，模型命中 {cap['model_hits']} 人，少于基线的 {cap['baseline_hits']} 人",
+                           "detail": "AUC 更高不等于名单头部更好，业务只用得到容量以内的那部分排序"})
+        best = result.get("best_profit")
+        if best and best["coverage"] > args.capacity:
+            checks.append({"id": "best_profit_capacity", "status": "info",
+                           "title": f"不限容量时收益最优要圈 {viz.fmt_pct(best['coverage'], 1)}，超过容量 {viz.fmt_pct(args.capacity, 0)}",
+                           "detail": "best_profit 只是理论值，按容量取名单的收益看 capacity"})
+        at = result.get("at_threshold")
+        if at and at["coverage"] > args.capacity:
+            checks.append({"id": "threshold_capacity", "status": "warn",
+                           "title": f"阈值 {at['threshold']} 会圈出 {viz.fmt_pct(at['coverage'], 1)}，超过容量 {viz.fmt_pct(args.capacity, 0)}",
+                           "detail": "按容量用排名取名单，不要用固定分数线"})
     if pos / n < 0.05:
         checks.append({"id": "imbalance", "status": "warn", "title": f"正样本只占 {viz.fmt_pct(pos / n, 1)}", "detail": "AUC 在严重不均衡时容易显得很高，决策应看 PR-AUC 和 Top-K 精确率"})
     if pos < 100:
@@ -258,6 +322,12 @@ def _classify_html(result: dict, args: argparse.Namespace) -> str:
         blocks.append(viz.section("校准", viz.line_chart([c["bin"] for c in cal], [{"name": "预测均值", "values": [c["mean_score"] for c in cal]},
                                                                                    {"name": "实际比例", "values": [c["observed_rate"] for c in cal]}],
                                                        fmt=lambda v: viz.fmt_pct(v, 0), caption="两条线越接近，分数越能当概率用。")))
+    cap = result.get("capacity")
+    if cap:
+        head = ["时期", "名单人数", "模型命中"] + (["基线命中"] if "baseline_hits" in cap else [])
+        body = [[r["period"], viz.fmt_num(r["k"]), viz.fmt_num(r["model_hits"])] + ([viz.fmt_num(r["baseline_hits"])] if "baseline_hits" in r else [])
+                for r in cap["by_period"]]
+        blocks.append(viz.section(f"按容量 {viz.fmt_pct(cap['share'], 0)} 取名单", viz.table(head, body, numeric=tuple(range(1, len(head))))))
     if result["checks"]:
         blocks.append(viz.section("检查项", viz.checklist(result["checks"])))
     return viz.html_report(args.name or "模型评估", blocks, brand="拾穗数据 · 模型评估")
@@ -382,6 +452,7 @@ def main() -> int:
     c.add_argument("--threshold", type=float, help="评估某个固定阈值")
     c.add_argument("--benefit-tp", type=float, help="命中一个正样本的收益")
     c.add_argument("--cost-fp", type=float, help="误判一个负样本的成本")
+    c.add_argument("--capacity", type=float, help="业务每期能处理的名单占比，如 0.05；有 --time-col 时按每期分别取")
     c.add_argument("--time-col", help="时间列，用于检查不同时期的稳定性")
     c.add_argument("--time-unit", choices=["week", "month"], default="month")
     c.add_argument("--bootstrap", type=int, default=200, help="Bootstrap 次数，0 表示跳过")

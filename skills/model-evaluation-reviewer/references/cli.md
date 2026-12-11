@@ -16,6 +16,7 @@
 | `--threshold` | 否 | — | 评估某个固定阈值 |
 | `--benefit-tp` | 否 | — | 命中一个正样本的收益 |
 | `--cost-fp` | 否 | — | 误判一个负样本的成本 |
+| `--capacity` | 否 | — | 业务每期能处理的名单占比，如 0.05；有 --time-col 时按每期分别取 |
 | `--time-col` | 否 | — | 时间列，用于检查不同时期的稳定性 |
 | `--time-unit` | 否 | month | 可选：week、month |
 | `--bootstrap` | 否 | 200 | Bootstrap 次数，0 表示跳过 |

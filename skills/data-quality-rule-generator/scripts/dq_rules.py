@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""数据质量规则生成器：从表结构 JSON 或 eda.py 体检结果生成规则，输出 SQL、dbt、Great Expectations（仅依赖 Python 标准库）。
+"""数据质量规则生成器：从表结构 JSON、eda.py 体检结果或样本 CSV 生成规则，输出 SQL、dbt、Great Expectations（仅依赖 Python 标准库）。
 
   python3 dq_rules.py generate --schema table.json --sql rules.sql --dbt schema.yml --ge suite.json
   python3 dq_rules.py generate --eda eda.json --table orders --partition dt --sql rules.sql
+  python3 dq_rules.py generate --csv orders.csv --table dwd_order_detail_d --partition dt --key order_id --sql rules.sql
 
 所有 SQL 都返回 invalid_count，0 表示通过。阈值如果不是用户给的，会标 assumption=true，上线前必须确认。
 """
@@ -14,6 +15,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sskit_io as sio  # noqa: E402
@@ -67,7 +69,10 @@ class Builder:
             self._column(col)
         for logic in schema.get("logic") or []:
             self.add("logic", logic["name"], logic["name"], logic.get("severity", ALERT),
-                     f"select count(*) as invalid_count\nfrom {table}{self.where('not (' + logic['expr'] + ')')}")
+                     f"select count(*) as invalid_count\nfrom {table}{self.where('not (' + logic['expr'] + ')')}",
+                     logic.get("assumption", False), logic.get("spec"))
+        if schema.get("volume") and self.partition:
+            self._volume(schema["volume"])
         for metric in schema.get("metrics") or []:
             self._fluctuation(metric)
         for rec in schema.get("reconcile") or []:
@@ -99,6 +104,21 @@ class Builder:
             self.add("reference", name, f"{name} 能关联到 {col['ref']}", ALERT,
                      f"select count(*) as invalid_count\nfrom {table} t\nleft join {parent} p\n  on t.{name} = p.{parent_col}\nwhere p.{parent_col} is null\n  and t.{name} is not null"
                      + (f"\n  and t.{self.partition} = {self.biz_date}" if self.partition else ""), assumption, {"ref": col["ref"]})
+
+    def _volume(self, vol: dict) -> None:
+        """当天行数和历史同类日期的均值比：有周规律时只和同星期几比，避免每个周一、周六都误报。"""
+        p, table, low, high = self.partition, self.table, vol["low"], vol["high"]
+        weekly = vol["mode"] == "same_weekday"
+        days = 28 if weekly else 7
+        same = f"\n    and pmod(datediff({p}, {self.biz_date}), 7) = 0" if weekly else ""
+        sql = (f"with daily as (\n  select {p}, count(*) as n\n  from {table}\n  where {p} >= date_sub({self.biz_date}, {days}) and {p} <= {self.biz_date}\n  group by {p}\n),\n"
+               f"hist as (\n  select avg(n) as n\n  from daily\n  where {p} < {self.biz_date}{same}\n),\n"
+               f"today as (\n  select max(n) as n from daily where {p} = {self.biz_date}\n)\n"
+               f"select case when h.n is null then 0\n            when coalesce(t.n, 0) < {low} * h.n or coalesce(t.n, 0) > {high} * h.n then 1 else 0 end as invalid_count\n"
+               "from hist h cross join today t")
+        base = "近 4 周同星期几" if weekly else "近 7 天"
+        self.add("volume", table, f"当天行数是{base}均值的 {low:g} 到 {high:g} 倍", BLOCK, sql, vol.get("assumption", False),
+                 {"mode": vol["mode"], "low": low, "high": high})
 
     def _fluctuation(self, metric: dict) -> None:
         name, expr = metric["name"], metric["expr"]
@@ -158,6 +178,207 @@ def from_eda(eda: dict, table_name: str | None, partition: str | None) -> dict:
                 columns.append(col)
             col["ref"] = right
     return {"table": table["name"], "partition": partition, "grain": grain, "grain_assumption": False if key.get("columns") else "表粒度由体检推断", "columns": columns}
+
+
+# ---------------------------------------------------------------------------
+# --csv：直接读样本推断规则，并在样本上逐个分区回放
+# ---------------------------------------------------------------------------
+
+ENUM_MAX = 20
+
+
+def _num(value: str) -> float | None:
+    try:
+        return float(re.sub(r"[¥￥$,\s]", "", value))
+    except ValueError:
+        return None
+
+
+def _day(text: str):
+    for fmt in ("%Y-%m-%d", "%Y%m%d", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(text.strip(), fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _values(items) -> str:
+    return ", ".join(quote(v) for v in items)
+
+
+def from_csv(rows: list[dict], table: str, partition: str | None, key: list[str]) -> tuple[dict, list[dict]]:
+    """返回 (schema, findings)。规则来自样本，都标为假设；findings 是样本里已经存在的问题。"""
+    if not rows:
+        raise SystemExit("CSV 为空")
+    if partition and partition not in rows[0]:
+        raise SystemExit(f"CSV 缺少分区列：{partition}")
+    parts = sorted({r[partition] for r in rows}) if partition else ["全部"]
+    note = f"由样本推导（{len(rows)} 行、{len(parts)} 个分区），上线前确认"
+    columns, logic, findings = [], [], []
+    null = {c: [sio.is_null(r[c]) for r in rows] for c in rows[0]}
+    low_card = {}
+    for c in rows[0]:
+        if c == partition:
+            continue
+        distinct = {r[c].strip() for r, n in zip(rows, null[c]) if not n}
+        if 1 < len(distinct) <= ENUM_MAX and not all(_num(v) is not None for v in distinct):
+            low_card[c] = sorted(distinct)
+
+    def explain(mask: list[bool], exclude: str) -> tuple[str, list[str]] | None:
+        """找一个低基数列 C 和取值集合 S：mask 为真的行都落在 S，且 S 内的行 mask 都为真。"""
+        best = None
+        for c, values in low_card.items():
+            if c == exclude:
+                continue
+            hit = {r[c].strip() for r, m in zip(rows, mask) if m}
+            if not hit or len(hit) == len(values):
+                continue
+            if all(m for r, m in zip(rows, mask) if r[c].strip() in hit):
+                if best is None or len(hit) < len(best[1]):
+                    best = (c, sorted(hit))
+        return best
+
+    for c in rows[0]:
+        if c == partition:
+            continue
+        col: dict = {"name": c, "assumption": note}
+        nulls = sum(null[c])
+        if nulls == 0:
+            col["nullable"] = False
+        elif nulls < len(rows):
+            cond = explain(null[c], c)
+            if cond:
+                cc, vals = cond
+                logic.append({"name": f"{cc} 不在 ({', '.join(vals)}) 时 {c} 不为空", "expr": f"{cc} in ({_values(vals)}) or {c} is not null",
+                              "severity": ALERT, "assumption": note, "spec": {"kind": "null_only_when", "column": c, "by": cc, "values": vals}})
+            elif nulls / len(rows) >= 0.5:
+                findings.append({"level": "info", "title": f"{c} 空值 {nulls / len(rows):.1%}，没有找到能解释空值的字段",
+                                 "detail": "空值多半是正常业务状态，没有生成非空规则；需要的话按业务口径补条件非空"})
+        present = [r[c] for r, n in zip(rows, null[c]) if not n]
+        numbers = [_num(v) for v in present]
+        if present and all(x is not None for x in numbers):
+            negative = [(not n) and (_num(r[c]) or 0) < 0 for r, n in zip(rows, null[c])]
+            if any(negative):
+                cond = explain(negative, c)
+                if cond:
+                    cc, vals = cond
+                    logic.append({"name": f"{c} 只在 {cc} 为 {'、'.join(vals)} 时为负", "severity": ALERT, "assumption": note,
+                                  "expr": f"{c} is null or ({cc} in ({_values(vals)}) and {c} <= 0) or ({cc} not in ({_values(vals)}) and {c} >= 0)",
+                                  "spec": {"kind": "sign_by", "column": c, "by": cc, "values": vals}})
+                    findings.append({"level": "info", "title": f"{c} 有 {sum(negative)} 行为负，全部是 {cc} = {'、'.join(vals)}",
+                                     "detail": "已按类型生成符号规则，不要写成整列 >= 0，否则每天都会误报"})
+                else:
+                    findings.append({"level": "warn", "title": f"{c} 有 {sum(negative)} 行为负，找不到对应的类型字段",
+                                     "detail": "没有生成范围规则，先确认负数是否合法"})
+            elif MONEY_RE.search(c) or min(numbers) >= 0:
+                col["min"] = 0
+        if c in low_card:
+            col["enum"] = low_card[c]
+            if partition and len(parts) >= 8:
+                cutoff = parts[int(len(parts) * 0.75)]
+                first = {}
+                for r in rows:
+                    v = r[c].strip()
+                    if v and (v not in first or r[partition] < first[v]):
+                        first[v] = r[partition]
+                late = sorted(v for v, d in first.items() if d >= cutoff and d != parts[0])
+                if late:
+                    col["enum_note"] = late
+                    findings.append({"level": "warn", "title": f"{c} 的 {'、'.join(late)} 从 {min(first[v] for v in late)} 才开始出现",
+                                     "detail": "可能是新上线的取值，也可能是脏数据。枚举规则已经包含它们，确认前不要因为它们阻断任务"})
+        if len(col) > 2:
+            columns.append(col)
+
+    grain = key or [c for c in rows[0] if c != partition and re.search(r"(^|_)id$", c, re.I)
+                    and len({r[c] for r in rows}) >= 0.95 * len(rows)][:1]
+    schema = {"table": table, "partition": partition, "grain": grain, "grain_assumption": False if key else note,
+              "columns": columns, "logic": logic}
+    if partition:
+        counts = {d: 0 for d in parts}
+        for r in rows:
+            counts[r[partition]] += 1
+        dates = {d: _day(d) for d in parts}
+        weekly = False
+        if all(dates.values()) and len(parts) >= 14:
+            end = [n for d, n in counts.items() if dates[d].weekday() >= 5]
+            mid = [n for d, n in counts.items() if dates[d].weekday() < 5]
+            if end and mid:
+                ratio = (sum(end) / len(end)) / (sum(mid) / len(mid))
+                weekly = ratio > 1.25 or ratio < 0.8
+                if weekly:
+                    findings.append({"level": "info", "title": f"周末平均行数是工作日的 {ratio:.2f} 倍",
+                                     "detail": "行数规则只和同星期几比较；用固定区间或环比昨天，每个周一和周六都会误报"})
+        ratios = _volume_ratios(counts, dates, weekly)
+        if ratios:
+            values = sorted(ratios.values())
+            med = values[len(values) // 2]
+            normal = [v for v in values if abs(v - med) <= 0.35]
+            low = round(max(0.3, min(normal) - 0.15), 2)
+            high = round(max(normal) + 0.25, 2)
+            schema["volume"] = {"mode": "same_weekday" if weekly else "recent", "low": low, "high": high, "assumption": note}
+            for d, v in sorted(ratios.items()):
+                if v < low or v > high:
+                    findings.append({"level": "warn", "title": f"{d} 行数 {counts[d]}，只有历史同类日期均值的 {v:.0%}" if v < low
+                                     else f"{d} 行数 {counts[d]}，是历史同类日期均值的 {v:.0%}",
+                                     "detail": "疑似没导完或重复导入，先确认这一天的数据再上线规则"})
+    return schema, findings
+
+
+def _volume_ratios(counts: dict, dates: dict, weekly: bool) -> dict:
+    out, parts = {}, sorted(counts)
+    for i, d in enumerate(parts):
+        if weekly:
+            hist = [counts[x] for x in parts[:i] if (dates[d] - dates[x]).days % 7 == 0 and (dates[d] - dates[x]).days <= 28]
+        else:
+            hist = [counts[x] for x in parts[max(0, i - 7):i]]
+        if len(hist) >= 2 and sum(hist):
+            out[d] = counts[d] / (sum(hist) / len(hist))
+    return out
+
+
+def backtest(rules: list[dict], rows: list[dict], schema: dict) -> None:
+    """在样本上逐个分区回放规则，写进 rule["backtest"]：哪些分区会触发、违规多少行。"""
+    p = schema.get("partition")
+    groups: dict[str, list[dict]] = {}
+    for r in rows:
+        groups.setdefault(r[p] if p else "全部", []).append(r)
+    counts = {d: len(g) for d, g in groups.items()}
+    dates = {d: _day(d) for d in groups}
+    for rule in rules:
+        kind, spec, bad = rule["type"], rule["spec"], {}
+        for d, g in groups.items():
+            if kind == "unique":
+                cols = spec["columns"]
+                seen: dict = {}
+                for r in g:
+                    k = tuple(r[c] for c in cols)
+                    seen[k] = seen.get(k, 0) + 1
+                n = sum(1 for v in seen.values() if v > 1)
+            elif kind == "not_null":
+                n = sum(1 for r in g if sio.is_null(r[rule["object"]]))
+            elif kind == "enum":
+                n = sum(1 for r in g if not sio.is_null(r[rule["object"]]) and r[rule["object"]].strip() not in spec["values"])
+            elif kind == "range":
+                c = rule["object"]
+                n = sum(1 for r in g if (x := _num(r[c]) if not sio.is_null(r[c]) else None) is not None
+                        and ((spec.get("min") is not None and x < spec["min"]) or (spec.get("max") is not None and x > spec["max"])))
+            elif kind == "logic" and spec.get("kind") == "null_only_when":
+                n = sum(1 for r in g if sio.is_null(r[spec["column"]]) and r[spec["by"]].strip() not in spec["values"])
+            elif kind == "logic" and spec.get("kind") == "sign_by":
+                c, by, vals = spec["column"], spec["by"], spec["values"]
+                n = sum(1 for r in g if not sio.is_null(r[c]) and ((r[by].strip() in vals and _num(r[c]) > 0) or (r[by].strip() not in vals and _num(r[c]) < 0)))
+            elif kind == "row_count":
+                n = int(len(g) < (schema.get("row_count") or {}).get("min", 1))
+            else:
+                n = None
+            if n:
+                bad[d] = n
+        if kind == "volume":
+            ratios = _volume_ratios(counts, dates, spec["mode"] == "same_weekday")
+            bad = {d: round(v, 2) for d, v in ratios.items() if v < spec["low"] or v > spec["high"]}
+        if kind in ("unique", "not_null", "enum", "range", "row_count", "volume") or spec.get("kind"):
+            rule["backtest"] = {"partitions": len(groups), "triggered": sorted(bad), "detail": bad}
 
 
 def to_dbt(schema: dict, rules: list[dict], legacy: bool = False) -> str:
@@ -230,14 +451,22 @@ def to_sql(rules: list[dict]) -> str:
         head = f"-- {r['id']} [{r['severity']}] {r['description']}"
         if r["assumption"]:
             head += f"\n-- 待确认：{r['assumption'] if isinstance(r['assumption'], str) else '依据是假设'}"
+        if r.get("backtest"):
+            hit = r["backtest"]["triggered"]
+            head += f"\n-- 样本回放：{len(hit)} / {r['backtest']['partitions']} 个分区触发" + (f"（{'、'.join(hit[:6])}{'等' if len(hit) > 6 else ''}）" if hit else "")
         blocks.append(f"{head}\n{r['sql']};")
     return "\n\n".join(blocks) + "\n"
 
 
 def cmd_generate(args: argparse.Namespace) -> int:
-    if bool(args.schema) == bool(args.eda):
-        raise SystemExit("--schema 与 --eda 二选一")
-    if args.schema:
+    if sum(bool(x) for x in (args.schema, args.eda, args.csv)) != 1:
+        raise SystemExit("--schema、--eda、--csv 三选一")
+    rows, findings = None, []
+    if args.csv:
+        rows = sio.read_csv(args.csv)
+        table = args.table or os.path.splitext(os.path.basename(args.csv))[0]
+        schema, findings = from_csv(rows, table, args.partition, [k.strip() for k in args.key.split(",")] if args.key else [])
+    elif args.schema:
         with open(args.schema, encoding=sio.detect_encoding(args.schema)) as handle:
             schema = json.load(handle)
         if "table" not in schema:
@@ -246,6 +475,13 @@ def cmd_generate(args: argparse.Namespace) -> int:
         with open(args.eda, encoding="utf-8") as handle:
             schema = from_eda(json.load(handle), args.table, args.partition)
     rules = Builder(schema, args.biz_date).build()
+    if rows is not None:
+        backtest(rules, rows, schema)
+        for r in rules:
+            hit = (r.get("backtest") or {}).get("triggered")
+            if hit and r["type"] == "unique":
+                findings.insert(0, {"level": "warn", "title": f"样本里已有重复的 {r['object']}：{sum(r['backtest']['detail'].values())} 组，分布在 {len(hit)} 个分区",
+                                    "detail": "唯一性规则上线第一天就会失败。先确认是重试写入还是粒度本来就不唯一，再决定先清理还是先降为告警"})
     outputs = {}
     for path, content in ((args.sql, to_sql(rules)), (args.dbt, to_dbt(schema, rules, args.dbt_legacy) if args.dbt else None),
                           (args.ge, json.dumps(to_ge(schema, rules), ensure_ascii=False, indent=2) + "\n" if args.ge else None)):
@@ -255,6 +491,9 @@ def cmd_generate(args: argparse.Namespace) -> int:
             outputs[os.path.basename(path)] = os.path.abspath(path)
     summary = {"table": schema["table"], "rule_count": len(rules), "by_severity": {s: sum(1 for r in rules if r["severity"] == s) for s in (BLOCK, ALERT, OBSERVE)},
                "assumptions": [{"id": r["id"], "note": r["assumption"] if isinstance(r["assumption"], str) else "依据是假设"} for r in rules if r["assumption"]],
+               "findings": findings,
+               "backtest_triggered": [{"id": r["id"], "description": r["description"], "partitions": r["backtest"]["triggered"]}
+                                      for r in rules if (r.get("backtest") or {}).get("triggered")],
                "rules": rules, "outputs": outputs}
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
@@ -266,8 +505,10 @@ def main() -> int:
     g = sub.add_parser("generate", help="生成质量规则")
     g.add_argument("--schema", help="表结构 JSON，见 references/schema-format.md")
     g.add_argument("--eda", help="eda.py 的 JSON 输出，按体检结果推断规则")
-    g.add_argument("--table", help="--eda 模式下要处理的表名")
-    g.add_argument("--partition", help="--eda 模式下的分区字段")
+    g.add_argument("--csv", help="样本数据 CSV，直接推断规则并在样本上回放")
+    g.add_argument("--table", help="表名；--eda 模式下是要处理的表，--csv 模式下默认用文件名")
+    g.add_argument("--partition", help="分区字段（--eda、--csv 模式）")
+    g.add_argument("--key", help="--csv 模式下的表粒度，逗号分隔；不填时按近乎唯一的 *_id 列推断")
     g.add_argument("--biz-date", default=":biz_date", help="业务日期表达式，如 '${bizdate}'，默认 :biz_date")
     g.add_argument("--sql", help="输出 SQL 校验文件")
     g.add_argument("--dbt", help="输出 dbt schema.yml（dbt 1.10.5 及以上的 arguments 写法）")

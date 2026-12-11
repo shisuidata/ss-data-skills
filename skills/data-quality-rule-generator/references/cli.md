@@ -10,8 +10,10 @@
 | --- | --- | --- | --- |
 | `--schema` | 否 | — | 表结构 JSON，见 references/schema-format.md |
 | `--eda` | 否 | — | eda.py 的 JSON 输出，按体检结果推断规则 |
-| `--table` | 否 | — | --eda 模式下要处理的表名 |
-| `--partition` | 否 | — | --eda 模式下的分区字段 |
+| `--csv` | 否 | — | 样本数据 CSV，直接推断规则并在样本上回放 |
+| `--table` | 否 | — | 表名；--eda 模式下是要处理的表，--csv 模式下默认用文件名 |
+| `--partition` | 否 | — | 分区字段（--eda、--csv 模式） |
+| `--key` | 否 | — | --csv 模式下的表粒度，逗号分隔；不填时按近乎唯一的 *_id 列推断 |
 | `--biz-date` | 否 | :biz_date | 业务日期表达式，如 '${bizdate}'，默认 :biz_date |
 | `--sql` | 否 | — | 输出 SQL 校验文件 |
 | `--dbt` | 否 | — | 输出 dbt schema.yml（dbt 1.10.5 及以上的 arguments 写法） |

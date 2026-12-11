@@ -92,16 +92,25 @@ metadata:
 
 ## 可用脚本
 
-有表结构或体检结果时，用脚本生成规则：
+有表结构、体检结果或样本数据时，用脚本生成规则：
 
 ```bash
 python3 scripts/dq_rules.py generate --schema table.json --sql rules.sql --dbt schema.yml --ge suite.json
 python3 scripts/dq_rules.py generate --eda eda.json --table orders --partition dt --sql rules.sql
+python3 scripts/dq_rules.py generate --csv orders.csv --table dwd_order_detail_d --partition dt --key order_id --sql rules.sql
 ```
 
 表结构格式见 [表结构格式](references/schema-format.md)，示例见 `assets/example_schema.json`，全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 
 `assumptions` 里的规则依据是假设，比如阈值不是用户给的，或者规则来自样本体检。把它们列进“设计假设”，上线前确认。
+
+用户给了样本数据（最好是一个月以上、按分区）时用 `--csv`。脚本会做三件事：
+
+- 推断条件规则：空值只出现在某些状态时，写成“状态不在这些取值时不为空”；负数只出现在某种类型时，按类型写符号规则，不写整列非空或整列 >= 0。
+- 行数规则看周规律：周末和工作日差异明显时，只和近 4 周同星期几比较，阈值由样本推导。
+- 每条规则在样本上逐个分区回放，结果写在 `backtest` 和 SQL 注释里；样本里已经存在的问题（重复主键、某天行数骤降、新出现的枚举值）写在 `findings`。
+
+回放会触发的规则不能直接上线：先把 `findings` 交给用户确认，是数据有问题就先修数据，是规则太严就调整阈值或级别。
 
 ## 输出格式
 
