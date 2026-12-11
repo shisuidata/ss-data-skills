@@ -211,6 +211,28 @@ def _rate(rows: dict, totals: tuple[float, float, float, float]) -> dict:
     return {"rows": detail, "mix_effect": mix, "rate_effect": effect}
 
 
+def _shift(detail: dict, n0: float, n1: float) -> dict | None:
+    """结构效应主导、分母总量基本持平、一个取值少的量和另一个多的量相当：先排除归因或打标规则变更。"""
+    if abs(detail["mix_effect"]) <= abs(detail["rate_effect"]) or abs(n1 - n0) > 0.1 * n0:
+        return None
+    rows = [r for r in detail["rows"] if r["base_rate"] is not None and r["current_rate"] is not None]
+    if len(rows) < 2:
+        return None
+    out = min(rows, key=lambda r: r["current_denominator"] - r["base_denominator"])
+    into = max(rows, key=lambda r: r["current_denominator"] - r["base_denominator"])
+    lost, gained = out["base_denominator"] - out["current_denominator"], into["current_denominator"] - into["base_denominator"]
+    if lost < 0.1 * n0 or gained <= 0 or not 0.5 <= gained / lost <= 2:
+        return None
+    gap = out["base_rate"] - into["base_rate"]
+    moved = (into["current_rate"] - into["base_rate"]) / gap if gap else 0
+    verdict = ("转化率基本没变，被重新归类的流量会把它拉向" + out["value"] + "的水平，数据不支持归因变更这个解释"
+               if abs(moved) < 0.2 else
+               "转化率向" + out["value"] + "靠拢了 " + viz.fmt_pct(moved, 0) + "，可能有一部分是被重新归类的流量，先核对归因规则")
+    return {"status": "info",
+            "title": f"{out['value']} 少了 {viz.fmt_num(lost)}，{into['value']} 多了 {viz.fmt_num(gained)}，总量 {viz.fmt_signed_pct((n1 - n0) / n0, 1)}",
+            "detail": f"此消彼长时先排除归因、打标或埋点规则变更。{into['value']} 的转化率 {viz.fmt_pct(into['base_rate'], 2)} → {viz.fmt_pct(into['current_rate'], 2)}，{verdict}"}
+
+
 def _concentration(shares: list[float | None]) -> float:
     return max((abs(s) for s in shares if s is not None), default=0.0)
 
@@ -279,6 +301,9 @@ def cmd_dimensions(args: argparse.Namespace) -> int:
             detail["concentration"] = _concentration([r["share_of_change"] for r in detail["rows"]])
             detail["structure_share"] = detail["mix_effect"] / (r1 - r0) if r1 != r0 else None
             dims[dim] = detail
+            shift = _shift(detail, n0, n1)
+            if shift:
+                checks.append({"id": "shift", "dimension": dim, **shift})
             small = [r["value"] for r in detail["rows"] if min(r["base_denominator"], r["current_denominator"]) < 30]
             if small:
                 checks.append({"id": "small_segment", "status": "warn", "title": f"维度 {dim} 有 {len(small)} 个取值样本不足 30",

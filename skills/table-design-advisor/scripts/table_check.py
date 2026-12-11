@@ -452,7 +452,8 @@ def cmd_lookback(args: argparse.Namespace) -> int:
         "final_after_partitions": exact,
         "formula": "窗口内最大滞后天数 + 迟到天数 + 1（T+1 当天的分区）",
         "maturity_note": f"窗口走完（最近 {args.window_days} 个分区之外）不等于数字不再变：迟到数据会让最近 {exact} 个分区继续被回刷。"
-                         f"成熟标记按 {exact} 个分区定义，或在质量规则里允许这段时间内的变化",
+                         f"成熟标记按 {exact} 个分区定义，或在质量规则里允许这段时间内的变化。"
+                         f"稳定性检查放在刚滑出回刷范围的那个分区上（最后一次重写前后比对），不要对回刷范围内的分区告警",
     }
     result["checks"] = lookback_checks(result, args)
     return _emit(result, args, lookback_html(result) if args.html else None)

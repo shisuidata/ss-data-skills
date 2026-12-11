@@ -109,6 +109,8 @@ python3 scripts/sql_lint.py check --sql query.sql --dialect spark --partition-co
 
 ### 1. 总体结论
 
+能否上线，以及最严重的 1–3 个问题。不写问题总数，个数看下面的问题表。
+
 ### 2. SQL 目标与结果粒度
 
 ### 3. 高风险问题
