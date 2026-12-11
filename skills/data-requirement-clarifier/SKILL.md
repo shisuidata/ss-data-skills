@@ -171,6 +171,7 @@ python3 scripts/req_check.py feasibility --spec requirement.json --html feasibil
 - 给出下一步可以直接执行的开发拆解
 - 只问答案会改变任务的问题，一轮最多 5 个
 - 有样本时先做可行性体检，数据问题写进风险和开发拆解，不要等写完 SQL 才发现
+- 文中写的个数和合计，要与列出的清单一致
 
 ## 完成后的下一步
 

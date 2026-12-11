@@ -134,6 +134,7 @@ python3 scripts/lineage.py impact --manifest target/manifest.json --target fct_o
 - 对破坏性变更给出兼容、双跑或回滚建议
 - 明确需要通知谁、什么时候通知、通知什么
 - 给出上线后验证指标或检查点
+- 文中写的个数和合计，要与列出的清单一致
 
 ## 完成后的下一步
 

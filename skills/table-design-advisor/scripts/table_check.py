@@ -353,6 +353,8 @@ def cmd_lookback(args: argparse.Namespace) -> int:
     filters = _parse_filters(args.event_filter)
     events: dict[str, list[datetime]] = defaultdict(list)
     late = Counter()
+    excluded: Counter = Counter()
+    excluded_keys: set[str] = set()
     bad_event_time = events_total = orphan_events = 0
     with sio.open_csv(args.events) as reader:
         header = reader.fieldnames or []
@@ -361,7 +363,13 @@ def cmd_lookback(args: argparse.Namespace) -> int:
         if missing:
             raise SystemExit(f"{args.events} 缺少列：{'、'.join(missing)}。现有列：{'、'.join(header)}")
         for row in reader:
-            if any((row.get(col) or "").strip() not in values for col, values in filters):
+            dropped = [(col, (row.get(col) or "").strip()) for col, values in filters if (row.get(col) or "").strip() not in values]
+            if dropped:
+                for col, value in dropped:
+                    excluded[f"{col}={value or '（空）'}"] += 1
+                key = (row.get(args.event_key) or "").strip()
+                if key:
+                    excluded_keys.add(key)
                 continue
             events_total += 1
             moment = TIME.try_parse(row.get(args.event_time))
@@ -401,6 +409,12 @@ def cmd_lookback(args: argparse.Namespace) -> int:
         if days <= args.window_days:
             conv["natural_excl"] += 1
 
+    filtered = None
+    if filters:
+        kept_keys = set(events)
+        filtered = {"excluded_rows": sum(excluded.values()), "by_value": dict(excluded.most_common()),
+                    "entities_only_excluded": len((excluded_keys - kept_keys) & set(entities)),
+                    "entities_with_both": len(excluded_keys & kept_keys)}
     max_lag = max(lag) if lag else 0
     curve = _cumulative(lag, args.window_days)
     late_k = _cover(late, args.coverage) if late else 0
@@ -427,6 +441,7 @@ def cmd_lookback(args: argparse.Namespace) -> int:
             "share_on_time": _share(late.get(0, 0), sum(late.values())),
         } if args.load_time else None,
         "cohort_range": [cohort_days[0].isoformat(), cohort_days[-1].isoformat()],
+        "filtered_out": filtered,
     }
     exact = max_lag + late_max + 1
     covered = max_lag + late_k + 1
@@ -434,7 +449,10 @@ def cmd_lookback(args: argparse.Namespace) -> int:
         "overwrite_partitions_exact": exact,
         "overwrite_partitions_coverage": covered,
         "immature_partitions": args.window_days,
+        "final_after_partitions": exact,
         "formula": "窗口内最大滞后天数 + 迟到天数 + 1（T+1 当天的分区）",
+        "maturity_note": f"窗口走完（最近 {args.window_days} 个分区之外）不等于数字不再变：迟到数据会让最近 {exact} 个分区继续被回刷。"
+                         f"成熟标记按 {exact} 个分区定义，或在质量规则里允许这段时间内的变化",
     }
     result["checks"] = lookback_checks(result, args)
     return _emit(result, args, lookback_html(result) if args.html else None)
@@ -467,6 +485,15 @@ def lookback_checks(r: dict, args: argparse.Namespace) -> list[dict]:
                        "title": f"{viz.fmt_pct(1 - (late['share_on_time'] or 0), 1)} 的事件晚于发生当天入仓，最晚 {late['max_days']} 天",
                        "detail": f"覆盖 {viz.fmt_pct(r['coverage'], 0)} 的事件需要多等 {late['days_for_coverage']} 天，完全覆盖需要 {late['max_days']} 天。"
                                  f"事件表本身按事件时间分区时，也要回刷最近 {late['max_days'] + 1} 个分区。"})
+    f = r.get("filtered_out")
+    if f and f["excluded_rows"]:
+        parts = "、".join(f"{k} {viz.fmt_num(v)} 条" for k, v in f["by_value"].items())
+        checks.append({"status": "info", "title": f"--event-filter 排除了 {viz.fmt_num(f['excluded_rows'])} 条事件：{parts}",
+                       "detail": f"{viz.fmt_num(f['entities_only_excluded'])} 个主体只有被排除的事件，{viz.fmt_num(f['entities_with_both'])} 个主体两种都有"
+                                 "（例如先取消后又支付）。这些事件是否计入、按哪一笔算首单，要写进口径并和业务确认。"})
+    if late and late["max_days"] > 0 and r["recommendation"]["final_after_partitions"] > r["window_days"]:
+        checks.append({"status": "info", "title": f"窗口走完后，最近 {r['recommendation']['final_after_partitions']} 个分区仍会因迟到数据变化",
+                       "detail": r["recommendation"]["maturity_note"]})
     for key, label in (("bad_entity_rows", "主体表"), ("bad_event_rows", "事件表")):
         if r[key]:
             checks.append({"status": "warn", "title": f"{label}有 {viz.fmt_num(r[key])} 行主键或时间为空、无法解析，已跳过", "detail": ""})

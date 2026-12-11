@@ -91,7 +91,29 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     outside = current < min(values) or current > max(values)
     change = (current - med) / med if med else None
 
+    # 逐日和历史同星期几比较：看是整段台阶，还是集中在个别几天。相邻两天有周内效应，不能直接比
+    by_day = []
+    for d in days:
+        if d not in series:
+            continue
+        same = [series[d - timedelta(days=shift * k)] for k in range(1, args.history_windows + 1)
+                if d - timedelta(days=shift * k) in series]
+        if same:
+            base = median(same)
+            by_day.append({"date": d.isoformat(), "weekday": d.isoweekday(), "value": series[d],
+                           "same_weekday_median": base, "change": (series[d] - base) / base if base else None})
+
     checks = []
+    moved = [r for r in by_day if r["change"] is not None]
+    if change and len(moved) >= 3 and (abs(robust_z) >= 2 or outside):
+        along = [r for r in moved if r["change"] * change > 0 and abs(r["change"]) >= abs(change) / 2]
+        lo, hi = min(r["change"] for r in moved), max(r["change"] for r in moved)
+        if len(along) == len(moved):
+            checks.append({"id": "shape", "status": "info", "title": f"逐日看是整段偏离：{len(moved)} 天都和同星期几的历史中位数同向偏离，幅度 {viz.fmt_signed_pct(lo, 1)} 到 {viz.fmt_signed_pct(hi, 1)}",
+                           "detail": "从窗口第一天就偏离，像台阶式变化，按开始那天找变更；逐日比较用同星期几，不要拿相邻两天比"})
+        elif len(along) <= len(moved) / 2:
+            checks.append({"id": "shape", "status": "info", "title": f"偏离集中在 {len(along)} 天：" + "、".join(r["date"] for r in along),
+                           "detail": "其余日期接近历史同星期几，先查这几天发生了什么"})
     if len(history) < MIN_HISTORY:
         checks.append({"id": "history", "status": "warn", "title": f"只有 {len(history)} 个历史窗口，判断不稳定"})
     if missing:
@@ -109,7 +131,7 @@ def cmd_confirm(args: argparse.Namespace) -> int:
     if any(c["status"] == "fail" for c in checks):
         result = {"level": "bad", "code": "data_issue", "title": "数据不完整，先排查数据问题，不要进入业务归因"}
     return _emit({"window": {"start": start.isoformat(), "end": end.isoformat(), "days": len(days), "mean": current},
-                  "baseline": {"median": med, "min": min(values), "max": max(values), "windows": history},
+                  "baseline": {"median": med, "min": min(values), "max": max(values), "windows": history}, "by_day": by_day,
                   "change_vs_median": change, "robust_z": robust_z, "outside_history": outside, "checks": checks, "verdict": result}, args)
 
 

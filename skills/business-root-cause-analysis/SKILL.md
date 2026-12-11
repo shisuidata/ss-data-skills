@@ -102,6 +102,7 @@ python3 scripts/decompose.py dimensions --csv segments.csv --period-col period -
 示例数据见 `assets/`，全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 
 - `confirm` 的结论是 `data_issue` 时先排查数据；是 `normal` 时说明这可能只是正常波动，不要进入业务归因。
+- 判断是台阶式变化还是个别几天异常，看 `confirm` 的 `by_day`：每天和历史同星期几的中位数比较。不要拿相邻两天比，周内效应会混进来。
 - `dimensions` 要求同一粒度的数据。各维度合计不一致时会报错，这通常是数据被重复计算。
 - `dimensions` 只说明变化集中在哪里，不等于原因。原因要靠假设树继续验证。
 - 不能执行代码时，按同样的结构人工计算，并写明“未经脚本计算”。
@@ -145,6 +146,9 @@ python3 scripts/decompose.py dimensions --csv segments.csv --period-col period -
 - 有数据时，异常确认和贡献拆解的数字来自脚本
 - 建议要区分“立刻能做”和“验证后再做”
 - 对数据口径、样本量、季节性和业务事件保持敏感
+- 引用数字时写明口径：哪个时期、合并还是分期、样本还是全量；口径不同的数字不放进同一张表比较，合计数不写成每期数
+- 文中写的个数和合计，要与列出的清单一致
+- 每个数字都要有来源：用户给的、脚本输出的，或写明算法的估算；来源不明的数字不写
 
 ## 完成后的下一步
 
