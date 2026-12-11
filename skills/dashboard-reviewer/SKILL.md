@@ -200,6 +200,7 @@ python3 scripts/dashboard_kit.py usage --log access_log.csv --spec dashboard.jso
 - 需要新的底表：`table-design-advisor`
 - 看板 SQL 要审查：`sql-reviewer`
 - 写看板说明：`data-doc-writer`
+- 把使用情况写成报告：`data-analysis-report-writer`（直接引用 `usage` 的 JSON）
 
 ## 示例 Prompt
 

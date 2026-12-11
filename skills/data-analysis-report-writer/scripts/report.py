@@ -20,6 +20,7 @@ import json
 import operator
 import os
 import re
+from decimal import ROUND_HALF_UP, Decimal
 import sys
 from datetime import datetime
 
@@ -34,10 +35,16 @@ SOURCE_TYPES = {
     "funnel": "funnel-analysis",
     "retention": "retention-cohort-analysis",
     "eda": "exploratory-data-analysis",
+    "confirm": "business-root-cause-analysis · 异常确认",
+    "factors": "business-root-cause-analysis · 因子分解",
+    "dimensions": "business-root-cause-analysis · 维度拆解",
+    "reconcile": "metric-definition-reviewer · 口径对账",
+    "usage": "dashboard-reviewer · 访问日志",
+    "feasibility": "data-requirement-clarifier · 可行性体检",
     "generic": "其他 JSON",
 }
 # 列表元素优先用这些字段做选择器，比下标更稳定也更好读
-ID_KEYS = ("transition", "segment", "metric", "cohort", "period", "name", "id", "group", "label")
+ID_KEYS = ("transition", "segment", "metric", "cohort", "period", "name", "id", "group", "label", "role", "week", "start", "dt", "value")
 
 REF_RE = re.compile(r"\{\{\s*([^{}|]+?)\s*(?:\|\s*([^{}]+?))?\s*\}\}")
 PATH_RE = re.compile(r"\[([^\]]*)\]|([^.\[\]]+)")
@@ -49,6 +56,7 @@ DATE_RES = [
     re.compile(r"\d{1,2}\s?月(?:\s?\d{1,2}\s?[日号])?"),
     re.compile(r"\d{1,2}\s?[日号](?![均内])"),
     re.compile(r"\d{1,2}/\d{1,2}"),
+    re.compile(r"(?<![\d.\-])(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?![\d.]|\s?(?:%|人|个|元|天|万|倍|分|次|单))"),
     re.compile(r"\d{1,2}:\d{2}"),
 ]
 NUM_RE = re.compile(r"(?<![A-Za-z\d.,])(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s?(%|pp|个百分点|万|亿|倍|ms|s)?(?![A-Za-z\d])")
@@ -79,12 +87,24 @@ def detect_type(data) -> str:
         return "generic"
     if "srm" in data and "comparisons" in data:
         return "ab"
+    if "comparisons" in data and "definitions" in data:
+        return "reconcile"
     if "funnel" in data and "periods" in data:
         return "funnel"
     if "retention" in data and "matrix" in data:
         return "retention"
     if "tables" in data and "issues" in data:
         return "eda"
+    if "robust_z" in data and "baseline" in data:
+        return "confirm"
+    if "factors" in data and "check_sum" in data:
+        return "factors"
+    if "overall" in data and "dimensions" in data and "ranking" in data:
+        return "dimensions"
+    if "sessions" in data and "weekly" in data and "refresh" in data:
+        return "usage"
+    if "coverage" in data and "maturity" in data and "questions" in data:
+        return "feasibility"
     return "generic"
 
 
@@ -149,6 +169,11 @@ def walk(data, path: str):
     return current
 
 
+def _half_up(value: float, digits: int) -> str:
+    """四舍五入到固定小数位（Python 的 round 和格式化是银行家舍入，9.25 会变成 9.2）。"""
+    return str(Decimal(repr(value)).quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP)).replace("-", "−")
+
+
 def _p(value: float, digits: int | None) -> str:
     return "p<0.001" if value < 0.001 else f"p={value:.{digits or 3}f}"
 
@@ -160,7 +185,7 @@ FORMATS = {
     "num": lambda v, d: viz.fmt_num(v, 2 if d is None else d),
     "snum": lambda v, d: viz.fmt_signed(v, 2 if d is None else d),
     "int": lambda v, d: f"{round(v):,}",
-    "fixed": lambda v, d: f"{v:.{1 if d is None else d}f}",
+    "fixed": lambda v, d: _half_up(v, 1 if d is None else d),
     "times": lambda v, d: f"{v:.{1 if d is None else d}f} 倍",
     "p": _p,
 }
@@ -299,7 +324,8 @@ class Context:
         if name == "facts":
             meta = self.facts_meta.get(path.split(".")[0].split("[")[0], {})
             origin = meta.get("source") or ("派生计算：" + meta["expr"] if "expr" in meta else "")
-            return f"facts:{path}" + (f"（{origin}）" if origin else "")
+            parts = [x for x in (meta.get("label"), origin) if x]
+            return f"facts:{path}" + (f"（{'；'.join(parts)}）" if parts else "")
         return f"{name}:{path}"
 
     def ref(self, body: str, fmt: str | None, where: str):
@@ -564,7 +590,96 @@ def preset_eda(data: dict, name: str, chart: dict, ctx: Context) -> tuple[str, s
     return _figure_table(chart.get("title", "数据问题清单"), headers, rows, caption), _md_table(headers, rows)
 
 
-PRESETS = {"funnel": preset_funnel, "ab": preset_ab, "retention": preset_retention, "eda": preset_eda}
+def preset_confirm(data: dict, name: str, chart: dict, ctx: Context) -> tuple[str, str]:
+    if chart["preset"] != "history":
+        raise RefError("confirm 只有 history 预设")
+    windows = sorted(data["baseline"]["windows"], key=lambda w: w["start"])
+    cats = [w["start"][5:] for w in windows] + [f"{data['window']['start'][5:]}（异常窗口）"]
+    values = [w["value"] for w in windows] + [data["window"]["mean"]]
+    colors = ["var(--neutral)"] * len(windows) + ["var(--series-1)"]
+    caption = chart.get("caption") or f"来源：{name}（business-root-cause-analysis）；灰色是历史同长度窗口，中位数 {viz.fmt_num(data['baseline']['median'])}"
+    html = viz.bar_chart(cats, values, colors=colors, title=chart.get("title", "异常窗口与历史窗口的均值"), caption=caption)
+    return html, _md_table(["窗口起点", "均值"], [[c, viz.fmt_num(v)] for c, v in zip(cats, values)])
+
+
+def preset_factors(data: dict, name: str, chart: dict, ctx: Context) -> tuple[str, str]:
+    if chart["preset"] != "contribution":
+        raise RefError("factors 只有 contribution 预设")
+    factors = data["factors"]
+    cats, values = [f["name"] for f in factors], [f["contribution"] for f in factors]
+    html = viz.diverging_bar_chart(cats, values, fmt=viz.fmt_signed, title=chart.get("title", f"各因子对 {data['target']} 变化的贡献"),
+                                   caption=chart.get("caption") or f"来源：{name}（business-root-cause-analysis）；LMDI 分解，各项相加等于总变化")
+    rows = [[f["name"], viz.fmt_signed_pct(f["change"], 1), viz.fmt_signed(f["contribution"]), viz.fmt_pct(f["share_of_change"], 0)] for f in factors]
+    return html, _md_table(["因子", "因子自身变化", "贡献", "占总变化"], rows)
+
+
+def preset_dimensions(data: dict, name: str, chart: dict, ctx: Context) -> tuple[str, str]:
+    if chart["preset"] != "segments":
+        raise RefError("dimensions 只有 segments 预设")
+    dim = chart.get("dim") or (data.get("ranking") or [None])[0]
+    if dim not in data["dimensions"]:
+        raise RefError(f"{name} 没有维度 {dim}，可选：{', '.join(data['dimensions'])}")
+    rows_src = data["dimensions"][dim]["rows"][: chart.get("limit", 10)]
+    caption = chart.get("caption") or f"来源：{name}（business-root-cause-analysis）"
+    pct = lambda v: viz.fmt_pct(v, 1)  # noqa: E731
+    if data["overall"]["type"] == "rate":
+        headers = ["取值", "占比 上期→本期", "比率 上期→本期", "结构效应", "比率效应", "占总变化"]
+        rows = [[r["value"], f"{pct(r['base_share'])} → {pct(r['current_share'])}", f"{pct(r['base_rate'])} → {pct(r['current_rate'])}",
+                 viz.fmt_pp(r["mix_effect"], 2), viz.fmt_pp(r["rate_effect"], 2), viz.fmt_pct(r["share_of_change"], 0)] for r in rows_src]
+    else:
+        headers = ["取值", "上期", "本期", "变化", "占总变化"]
+        rows = [[r["value"], viz.fmt_num(r["base"]), viz.fmt_num(r["current"]), viz.fmt_signed(r["change"]), viz.fmt_pct(r["share_of_change"], 0)]
+                for r in rows_src]
+    return _figure_table(chart.get("title", f"{_by(dim)}拆解"), headers, rows, caption), _md_table(headers, rows)
+
+
+def preset_reconcile(data: dict, name: str, chart: dict, ctx: Context) -> tuple[str, str]:
+    if chart["preset"] != "bridge":
+        raise RefError("reconcile 只有 bridge 预设")
+    comps = data["comparisons"]
+    idx = chart.get("comparison", 0)
+    if not isinstance(idx, int) or not 0 <= idx < len(comps):
+        raise RefError(f"{name} 只有 {len(comps)} 组对比，comparison 从 0 开始")
+    c = comps[idx]
+    cats = [x["name"] for x in c["components"]]
+    values = [x["shapley"] for x in c["components"]]
+    if abs(c.get("interaction") or 0) > 0:
+        cats.append("规则交互")
+        values.append(c["interaction"])
+    html = viz.diverging_bar_chart(cats, values, fmt=viz.fmt_signed, title=chart.get("title", f"{c['base']} → {c['target']}：每条规则贡献的差异"),
+                                   caption=chart.get("caption") or f"来源：{name}（metric-definition-reviewer）；Shapley 分摊，各项相加等于两个口径的差")
+    rows = [[x["name"], x["base_rule"], x["target_rule"], viz.fmt_signed(x["shapley"]), viz.fmt_pct(x["share"], 0)] for x in c["components"]]
+    return html, _md_table(["规则", c["base"], c["target"], "贡献", "占差异"], rows)
+
+
+def preset_usage(data: dict, name: str, chart: dict, ctx: Context) -> tuple[str, str]:
+    caption = chart.get("caption") or f"来源：{name}（dashboard-reviewer）"
+    if chart["preset"] == "weekly":
+        cats = [w["week"][5:] for w in data["weekly"]]
+        values = [w["users"] for w in data["weekly"]]
+        html = viz.line_chart(cats, [{"name": "周活跃人数", "values": values}], title=chart.get("title", "每周打开看板的人数"), caption=caption,
+                              fmt=lambda v: viz.fmt_num(v, 0))
+        return html, _md_table(["周", "人数"], [[c, str(v)] for c, v in zip(cats, values)])
+    if chart["preset"] == "modules":
+        mods = data["modules"]
+        html = viz.bar_chart([m["name"] for m in mods], [m["share"] for m in mods], fmt=lambda v: viz.fmt_pct(v, 0),
+                             title=chart.get("title", "点开过各模块的会话占比"), caption=caption)
+        return html, _md_table(["模块", "会话占比"], [[m["name"], viz.fmt_pct(m["share"], 0)] for m in mods])
+    raise RefError("usage 可用预设：weekly / modules")
+
+
+def preset_feasibility(data: dict, name: str, chart: dict, ctx: Context) -> tuple[str, str]:
+    if chart["preset"] != "questions":
+        raise RefError("feasibility 只有 questions 预设")
+    headers = ["类型", "问题", "数据依据"]
+    rows = [["阻塞" if q["blocking"] else "影响结论", q["question"], q["evidence"]] for q in data["questions"]]
+    caption = chart.get("caption") or f"来源：{name}（data-requirement-clarifier）"
+    return _figure_table(chart.get("title", "待确认问题"), headers, rows, caption), _md_table(headers, rows)
+
+
+PRESETS = {"funnel": preset_funnel, "ab": preset_ab, "retention": preset_retention, "eda": preset_eda,
+           "confirm": preset_confirm, "factors": preset_factors, "dimensions": preset_dimensions,
+           "reconcile": preset_reconcile, "usage": preset_usage, "feasibility": preset_feasibility}
 
 
 def _by(dim: str) -> str:
@@ -622,8 +737,12 @@ def render_chart(chart: dict, ctx: Context, where: str) -> tuple[str, str]:
             builder = PRESETS.get(src["type"])
             if not builder:
                 raise RefError(f"{name} 是通用 JSON，没有预设图，请改用自定义图表")
-            return builder(src["data"], name, chart, ctx)
-        return custom_chart(chart, ctx, where)
+            html, md = builder(src["data"], name, chart, ctx)
+        else:
+            html, md = custom_chart(chart, ctx, where)
+        if md:
+            md = (f"**{chart['title']}**\n\n" if chart.get("title") else "") + md + (f"\n\n{chart['caption']}" if chart.get("caption") else "")
+        return html, md
     except RefError as exc:
         ctx.errors.append(f"{where}·图表：{exc}")
         return "", ""
@@ -647,6 +766,23 @@ def _where(issue: dict) -> str:
     return issue["table"] + (f".{column}" if column else "")
 
 
+def verdict_title(kind: str, data) -> str | None:
+    """各脚本的结论字段不完全一样，统一成一句话放进“数据来源与脚本结论”。"""
+    if not isinstance(data, dict):
+        return None
+    verdict = data.get("verdict") or {}
+    if kind == "feasibility" and verdict:
+        return f"{verdict.get('label')}：{verdict.get('summary')}"
+    if kind == "reconcile":
+        return "；".join(f"{c['target']} 比 {c['base']} {viz.fmt_signed(c['diff'])}（{viz.fmt_signed_pct(c['diff_pct'], 1)}）"
+                         for c in data.get("comparisons", []) if c.get("diff_pct") is not None) or None
+    if kind == "usage":
+        t = data.get("trend") or {}
+        if t.get("change") is not None:
+            return f"周活跃 {_half_up(t['early_users'], 1)} → {_half_up(t['late_users'], 1)} 人（{viz.fmt_signed_pct(t['change'], 0)}）"
+    return verdict.get("title") if isinstance(verdict, dict) else None
+
+
 def source_health(name: str, src: dict) -> dict:
     """汇总一个来源的结论和非通过检查；阻断问题会在报告顶部醒目提示。"""
     data, kind = src["data"], src["type"]
@@ -666,7 +802,7 @@ def source_health(name: str, src: dict) -> dict:
                 items.append({"status": check["status"], "title": check["title"], "detail": check.get("detail", "")})
                 if check["status"] == "fail" and check.get("id") in BLOCKING_CHECKS.get(kind, {check.get("id")}):
                     blocking.append(check["title"])
-    return {"name": name, "type": kind, "path": src["path"], "verdict": verdict, "items": items,
+    return {"name": name, "type": kind, "path": src["path"], "verdict": verdict, "verdict_title": verdict_title(kind, data), "items": items,
             "blocking": list(dict.fromkeys(blocking))}
 
 
@@ -895,7 +1031,7 @@ def build(spec: dict, ctx: Context) -> dict:
         risk_md += [f"- {md_ctx.text(x)}" for x in limitations]
     src_rows, check_items = [], []
     for h in health:
-        verdict = (h["verdict"] or {}).get("title", "—")
+        verdict = h["verdict_title"] or "—"
         src_rows.append([h["name"], SOURCE_TYPES[h["type"]], verdict, os.path.basename(h["path"])])
         check_items += [dict(item, title=f"{h['name']} · {item['title']}") for item in h["items"]]
     if src_rows:
@@ -903,7 +1039,9 @@ def build(spec: dict, ctx: Context) -> dict:
         if check_items:
             risk_blocks.append('<p class="prose-sm">脚本标记的口径与质量问题：</p>' + viz.checklist(check_items[:12]))
         risk_md += ["", "数据来源：", "", _md_table(["来源", "类型", "脚本结论", "文件"], src_rows)]
-        risk_md += [f"- {'✕' if c['status'] == 'fail' else '!'} {c['title']}" for c in check_items[:12]]
+        if check_items:
+            risk_md += ["", "脚本标记的口径与质量问题：", ""]
+            risk_md += [f"- {'不通过' if c['status'] == 'fail' else '提醒'} · {c['title']}" for c in check_items[:12]]
     if risk_blocks:
         H.append(viz.section("风险与限制", *risk_blocks))
         M.append("\n## 风险与限制\n\n" + "\n".join(risk_md))
@@ -915,12 +1053,12 @@ def build(spec: dict, ctx: Context) -> dict:
 
     trace = list(ctx.trace.values())
     unmatched = [n for n in ctx.numbers if n["status"] == "unmatched"]
-    note = f"报告引用了 {len(trace)} 个来源数值，悬停数字可看出处"
+    note = f"报告引用了 {len(trace)} 个来源数值"
     note += f"；另有 {len(unmatched)} 个手写数字未能在来源中找到" if unmatched else "；正文没有未溯源的手写数字"
     rows = [[x["shown"], x["ref"], x["raw"]] for x in trace]
-    H.append(viz.section("附录：数字溯源", f'<details><summary>{esc(note)}</summary>'
+    H.append(viz.section("附录：数字溯源", f'<details><summary>{esc(note + "，悬停数字也可看出处")}</summary>'
                          f'{viz.table(["报告中的写法", "来源路径", "原始值"], rows)}</details>'))
-    M.append(f"\n---\n\n附录：{note}。")
+    M.append(f"\n---\n\n## 附录：数字溯源\n\n{note}。\n\n" + _md_table(["报告中的写法", "来源路径", "原始值"], rows))
 
     meta_parts = [f"读者：{spec['audience']}" if spec.get("audience") else "", spec.get("date", ""),
                   f"生成于 {datetime.now().strftime('%Y-%m-%d %H:%M')}"]
@@ -956,7 +1094,7 @@ def R(name: str, path: str, fmt: str = "") -> str:
 
 
 def _sel(items: list, key: str, value, index: int) -> str:
-    unique = sum(1 for x in items if x.get(key) == value) == 1
+    unique = value is not None and sum(1 for x in items if x.get(key) == value) == 1
     return f"[{key}={value}]" if unique else f"[{index}]"
 
 
@@ -964,7 +1102,7 @@ def skeleton_funnel(name: str, d: dict) -> dict:
     meta = d["funnel"]
     cur, base = meta["current"], meta.get("baseline")
     comp = d.get("comparison")
-    out = {"kpis": [], "findings": [], "scope": [["漏斗", " → ".join(meta["steps"])], ["来源", f"{name}（funnel-analysis）"]],
+    out = {"kpis": [], "findings": [], "scope": [["漏斗", " → ".join(meta["steps"])], ["来源", f"{name}：漏斗（funnel-analysis）"]],
            "limitations": [], "actions": []}
     if not (base and comp):
         out["headline"] = f"{meta['name']}：整体转化 {R(name, f'periods.{cur}.overall', 'pct')}，{TODO_MARK}：一句话结论】"
@@ -1039,7 +1177,7 @@ def skeleton_ab(name: str, d: dict) -> dict:
         "level": {"bad": "bad", "warning": "warning", "good": "good"}.get(d["verdict"].get("level"), "info"),
         "scope": [["实验", exp["name"]], ["对照 / 实验组", f"{exp['control']} / {'、'.join(exp['treatments'])}"],
                   ["运行天数", R(name, "experiment.days", "int") + " / 计划 " + R(name, "experiment.planned_days", "int")],
-                  ["来源", f"{name}（ab-test-analysis）"]],
+                  ["来源", f"{name}：A/B 实验（ab-test-analysis）"]],
         "kpis": [{"label": comps[pi]["metric"], "value": R(name, p + ".treatment_value", fmt), "delta": R(name, p + ".rel_lift", "spct"),
                   "tone": viz.delta_tone(comps[pi]["rel_lift"], comps[pi].get("higher_is_better", True), sig),
                   "note": "对照 " + R(name, p + ".control_value", fmt)},
@@ -1072,7 +1210,7 @@ def skeleton_retention(name: str, d: dict) -> dict:
            "scope": [["粒度与周期", f"{UNITS.get(meta['unit'], meta['unit'])}，{'、'.join(meta['labels'])}"],
                      ["留存口径", MODES.get(meta["mode"], meta["mode"])],
                      ["时间边界", BOUNDARIES.get(meta["boundary"], meta["boundary"])],
-                     ["来源", f"{name}（retention-cohort-analysis）"]]}
+                     ["来源", f"{name}：留存（retention-cohort-analysis）"]]}
     if comp:
         out["headline"] = (f"{key} 留存 {R(name, 'comparison.rate_baseline', 'pct')} → {R(name, 'comparison.rate_current', 'pct')}"
                            f"（{R(name, 'comparison.test.diff', 'pp')}），{TODO_MARK}：主要原因一句话】")
@@ -1132,7 +1270,7 @@ def skeleton_eda(name: str, d: dict) -> dict:
     out = {"headline": R(name, "verdict.title"), "level": d["verdict"].get("level", "info"),
            "kpis": [{"label": f"{lvl} 问题", "value": R(name, f"verdict.counts.{lvl}", "int")} for lvl in ("P0", "P1", "P2") if lvl in counts],
            "scope": [["数据", "、".join(f"{t['name']}（{t['meta'].get('rows', '?')} 行）" for t in d["tables"])],
-                     ["来源", f"{name}（exploratory-data-analysis）"]],
+                     ["来源", f"{name}：数据体检（exploratory-data-analysis）"]],
            "findings": [], "limitations": [],
            "actions": [{"priority": "P0", "action": R(name, f"issues[{i}].action"), "owner": f"{TODO_MARK}】"} for i in p0]}
     if p0:
@@ -1142,7 +1280,208 @@ def skeleton_eda(name: str, d: dict) -> dict:
     return out
 
 
-SKELETONS = {"funnel": skeleton_funnel, "ab": skeleton_ab, "retention": skeleton_retention, "eda": skeleton_eda}
+def _check_limits(name: str, d: dict, statuses=("warn", "fail")) -> list[str]:
+    checks = d.get("checks") or []
+    return [R(name, f"checks{_sel(checks, 'id', c.get('id'), i)}.title") for i, c in enumerate(checks) if c.get("status") in statuses]
+
+
+def skeleton_confirm(name: str, d: dict) -> dict:
+    real = d["verdict"].get("code") == "real"
+    windows = d["baseline"].get("windows") or []
+    prev = max(windows, key=lambda w: w["start"]) if windows else None
+    facts, prev_line = {}, []
+    if prev:
+        pw = f"baseline.windows{_sel(windows, 'start', prev['start'], windows.index(prev))}"
+        facts[f"{name}_vs_prev"] = {"expr": f"{{{name}:window.mean}} / {{{name}:{pw}.value}} - 1",
+                                     "label": f"窗口均值比上一个同长度窗口（{prev['start']} 起）"}
+        prev_line = [f"比上一个同长度窗口（{R(name, pw + '.start')} 起，均值 {R(name, pw + '.value', 'num')}）{{{{{name}_vs_prev|spct}}}}"]
+    window = R(name, "window.start") + " ~ " + R(name, "window.end")
+    return {
+        "headline": f"{TODO_MARK}：指标名】{window} 的均值比历史同长度窗口中位数 {R(name, 'change_vs_median', 'spct')}，"
+                    + ("超出历史波动范围" if real else "仍在历史波动范围内"),
+        "level": d["verdict"].get("level", "info"), "facts": facts,
+        "scope": [["异常窗口", window], ["对比基准", f"历史同长度窗口（{R(name, 'baseline.windows', 'len')} 个）的中位数"],
+                  ["来源", f"{name}：异常确认（business-root-cause-analysis）"]],
+        "kpis": [{"label": f"{TODO_MARK}：指标名】窗口均值", "value": R(name, "window.mean", "num"), "delta": R(name, "change_vs_median", "spct"),
+                  "tone": "bad" if real and d["change_vs_median"] < 0 else "neutral", "note": "历史中位数 " + R(name, "baseline.median", "num")}],
+        "findings": [{"title": "异常成立，超出历史波动范围" if real else "变化在历史波动范围内，不必归因", "type": "fact", "confidence": "high",
+                      "evidence": [f"窗口均值 {R(name, 'window.mean', 'num')}，历史同长度窗口中位数 {R(name, 'baseline.median', 'num')}，"
+                                   f"偏离 {R(name, 'change_vs_median', 'spct')}",
+                                   f"历史窗口范围 {R(name, 'baseline.min', 'num')} ~ {R(name, 'baseline.max', 'num')}，稳健 z 值 {R(name, 'robust_z', 'fixed.1')}"]
+                                  + prev_line,
+                      "chart": {"preset": "history", "source": name},
+                      "interpretation": f"{TODO_MARK}：这段时间有没有活动、节假日、口径或埋点变更】"}],
+        "limitations": _check_limits(name, d),
+        "actions": [{"priority": "P0", "action": f"{TODO_MARK}：基于这个结论要做什么】", "owner": f"{TODO_MARK}】"}],
+    }
+
+
+def skeleton_factors(name: str, d: dict) -> dict:
+    fs = d["factors"]
+    i = max(range(len(fs)), key=lambda k: abs(fs[k]["contribution"]))
+    f = f"factors{_sel(fs, 'name', fs[i]['name'], i)}"
+    ff = "pct" if all(0 <= fs[i][k] <= 1 for k in ("base", "current")) else "num"  # 转化率这类比率用百分比，不丢精度
+    return {
+        "headline": f"{d['target']} {R(name, 'base', 'num')} → {R(name, 'current', 'num')}（{R(name, 'change_rel', 'spct')}），"
+                    f"最大贡献来自{fs[i]['name']}",
+        "level": "bad" if d["change"] < 0 else "good",
+        "scope": [["因子（按贡献大小）", "、".join(x["name"] for x in fs)], ["来源", f"{name}：因子分解（business-root-cause-analysis）"]],
+        "kpis": [{"label": d["target"], "value": R(name, "current", "num"), "delta": R(name, "change_rel", "spct"),
+                  "tone": "bad" if d["change"] < 0 else "good", "note": "上期 " + R(name, "base", "num")},
+                 {"label": fs[i]["name"], "value": R(name, f + ".current", ff), "delta": R(name, f + ".change", "spct"), "note": "上期 " + R(name, f + ".base", ff)}],
+        "findings": [{"title": f"{d['target']} 的变化主要来自{fs[i]['name']}", "type": "fact", "confidence": "high",
+                      "evidence": [f"{fs[i]['name']} {R(name, f + '.base', ff)} → {R(name, f + '.current', ff)}（{R(name, f + '.change', 'spct')}），"
+                                   f"贡献 {R(name, f + '.contribution', 'snum')}，占总变化 {R(name, f + '.share_of_change', 'pct.0')}",
+                                   f"其他因子不变、只有它恢复时，{d['target']} 约为 {R(name, f + '.counterfactual_target', 'num')}"],
+                      "chart": {"preset": "contribution", "source": name},
+                      "interpretation": f"{TODO_MARK}：{fs[i]['name']}为什么变了，继续按维度拆】"}],
+        "limitations": _check_limits(name, d),
+        "actions": [{"priority": "P0", "action": f"{TODO_MARK}：基于这个结论要做什么】", "owner": f"{TODO_MARK}】"}],
+    }
+
+
+def skeleton_dimensions(name: str, d: dict) -> dict:
+    dim = d["ranking"][0]
+    seg = d["dimensions"][dim]
+    rows = seg["rows"]
+    j = max(range(len(rows)), key=lambda k: abs(rows[k].get("share_of_change") or 0))
+    r = f"dimensions.{dim}.rows{_sel(rows, 'value', rows[j]['value'], j)}"
+    rate = d["overall"]["type"] == "rate"
+    fmt = "pct" if rate else "num"
+    finding = {"type": "fact", "confidence": "medium", "chart": {"preset": "segments", "source": name, "dim": dim},
+               "interpretation": f"{TODO_MARK}：{rows[j]['value']} 发生了什么】"}
+    if rate:
+        mix_major = abs(seg["mix_effect"]) > abs(seg["rate_effect"])
+        finding["title"] = f"{_by(dim)}拆：{'用户构成变化' if mix_major else '各组自身比率变化'}是更大的部分"
+        finding["evidence"] = [f"结构效应 {R(name, f'dimensions.{dim}.mix_effect', 'pp.2')}，比率效应 {R(name, f'dimensions.{dim}.rate_effect', 'pp.2')}",
+                               f"{rows[j]['value']}：占比 {R(name, r + '.base_share', 'pct')} → {R(name, r + '.current_share', 'pct')}，"
+                               f"比率 {R(name, r + '.base_rate', 'pct')} → {R(name, r + '.current_rate', 'pct')}，占总变化 {R(name, r + '.share_of_change', 'pct.0')}"]
+    else:
+        finding["title"] = f"{_by(dim)}拆：变化集中在 {rows[j]['value']}"
+        finding["evidence"] = [f"{rows[j]['value']} {R(name, r + '.base', 'num')} → {R(name, r + '.current', 'num')}，占总变化 {R(name, r + '.share_of_change', 'pct.0')}"]
+    return {
+        "headline": R(name, "verdict.title"),
+        "scope": [["对比", f"{R(name, 'overall.base', fmt)} → {R(name, 'overall.current', fmt)}"], ["维度", "、".join(d["dimensions"])],
+                  ["来源", f"{name}：维度拆解（business-root-cause-analysis）"]],
+        "kpis": [{"label": f"{TODO_MARK}：指标名】（整体）", "value": R(name, "overall.current", fmt), "delta": R(name, "overall.change_rel", "spct"),
+                  "note": "上期 " + R(name, "overall.base", fmt)}],
+        "findings": [finding],
+        "limitations": [R(name, f"limits[{i}]") for i in range(len(d.get("limits") or []))] + _check_limits(name, d),
+        "actions": [{"priority": "P0", "action": f"{TODO_MARK}：基于这个结论要做什么】", "owner": f"{TODO_MARK}】"}],
+        "next_steps": [f"{d['ranking'][0]} 和 {d['ranking'][1]} 交叉拆一次（把两列拼成一列再跑 dimensions），"
+                       f"确认两个维度的集中是不是同一批用户"] if len(d["ranking"]) > 1 else [],
+    }
+
+
+def skeleton_reconcile(name: str, d: dict) -> dict:
+    out = {"scope": [["指标", d["metric"]], ["数据", R(name, "rows", "int") + " 行"], ["来源", f"{name}：口径对账（metric-definition-reviewer）"]],
+           "kpis": [], "findings": [], "limitations": _check_limits(name, d), "actions": []}
+    for ci, c in enumerate(d["comparisons"]):
+        p = f"comparisons[{ci}]"
+        comps = c["components"]
+        k = max(range(len(comps)), key=lambda x: abs(comps[x]["shapley"]))
+        q = f"{p}.components{_sel(comps, 'name', comps[k]['name'], k)}"
+        if ci == 0:
+            out["headline"] = (f"{d['metric']}：{c['target']} {R(name, p + '.target_value', 'num')}，比 {c['base']} {R(name, p + '.base_value', 'num')} "
+                               f"差 {R(name, p + '.diff', 'snum')}（{R(name, p + '.diff_pct', 'spct')}），最大来源是「{comps[k]['name']}」")
+            out["kpis"] = [{"label": c["base"], "value": R(name, p + ".base_value", "num")},
+                           {"label": c["target"], "value": R(name, p + ".target_value", "num"), "delta": R(name, p + ".diff_pct", "spct")}]
+        out["findings"].append({
+            "title": f"{c['base']} 和 {c['target']} 的差异主要来自「{comps[k]['name']}」", "type": "fact", "confidence": "high",
+            "evidence": [f"{c['base']}：{R(name, q + '.base_rule')}；{c['target']}：{R(name, q + '.target_rule')}",
+                         f"这条规则贡献 {R(name, q + '.shapley', 'snum')}，占差异的 {R(name, q + '.share', 'pct.0')}"],
+            "chart": {"preset": "bridge", "source": name, "comparison": ci},
+            "interpretation": f"{TODO_MARK}：哪个口径符合这份报告要回答的问题】"})
+    out["actions"].append({"priority": "P0", "action": f"{TODO_MARK}：确定对外用哪个口径，并在报告里写明】", "owner": f"{TODO_MARK}】"})
+    return out
+
+
+def skeleton_usage(name: str, d: dict) -> dict:
+    n = d["trend"].get("weeks_compared", "N")
+    gone = [x["role"] for x in d.get("roles", []) if x.get("early_sessions") and not x.get("late_sessions") and x["role"] != "未标注"]
+    out = {
+        "headline": f"{d['name']}：周活跃 {R(name, 'trend.early_users', 'fixed.1')} → {R(name, 'trend.late_users', 'fixed.1')} 人"
+                    f"（{R(name, 'trend.change', 'spct.0')}），{TODO_MARK}：一句话结论】",
+        "level": "bad" if (d["trend"].get("change") or 0) <= -0.3 else "info",
+        "scope": [["时间", R(name, "range[0]") + " ~ " + R(name, "range[1]")], ["规模", R(name, "users", "int") + " 人，" + R(name, "sessions", "int") + " 个会话"],
+                  ["来源", f"{name}：访问日志（dashboard-reviewer）"]],
+        "kpis": [{"label": "周活跃（最近）", "value": R(name, "trend.late_users", "fixed.1"), "delta": R(name, "trend.change", "spct.0"),
+                  "note": f"最早 {n} 周 " + R(name, "trend.early_users", "fixed.1")},
+                 {"label": "刷新前打开", "value": R(name, "refresh.share_before", "pct.0")},
+                 {"label": "会话里有导出", "value": R(name, "exports.share", "pct.0")}],
+        "findings": [{"title": "用的人在减少" + (f"，{'、'.join(gone)}最近没再来" if gone else ""), "type": "fact", "confidence": "high",
+                      "evidence": [f"周活跃 {R(name, 'trend.early_users', 'fixed.1')} → {R(name, 'trend.late_users', 'fixed.1')} 人"]
+                                  + [f"{g}：最早 {n} 周 {R(name, f'roles[role={g}].early_sessions', 'int')} 个会话，最近 {n} 周 {R(name, f'roles[role={g}].late_sessions', 'int')} 个"
+                                     for g in gone],
+                      "chart": {"preset": "weekly", "source": name},
+                      "interpretation": f"{TODO_MARK}：访谈结论，日志不说明原因】"},
+                     {"title": "哪些模块有人用", "type": "fact", "confidence": "medium",
+                      "evidence": [f"没人点开的模块：{R(name, 'unused_modules')}" if d.get("unused_modules") else f"{TODO_MARK}：各模块使用率】",
+                                   f"导出会话占 {R(name, 'exports.share', 'pct.0')}"],
+                      "chart": {"preset": "modules", "source": name}}],
+        "limitations": ["访问日志只说明怎么用，不说明为什么，原因来自访谈"] + _check_limits(name, d),
+        "actions": [{"priority": "P0", "action": f"{TODO_MARK}：改版或下线哪些模块】", "owner": f"{TODO_MARK}】"}],
+    }
+    return out
+
+
+def skeleton_feasibility(name: str, d: dict) -> dict:
+    return {
+        "headline": f"{d['name']}：{R(name, 'verdict.label')}", "level": {"blocked": "bad", "caveats": "warning"}.get(d["verdict"]["code"], "info"),
+        "scope": [["时期", "；".join(f"{p['name']} {p['start']} ~ {p['end']}" for p in d["periods"])], ["来源", f"{name}：可行性体检（data-requirement-clarifier）"]],
+        "limitations": _check_limits(name, d),
+        "actions": [{"priority": "P0", "action": R(name, f"questions[{i}].question"), "owner": f"{TODO_MARK}】"}
+                    for i, q in enumerate(d["questions"]) if q["blocking"]],
+    }
+
+
+def cross_source_checks(sources: dict) -> list[dict]:
+    """同一份报告里的来源互相核对：因子分解里的比率和维度拆解的整体比率、异常窗口合计和因子分解的本期值。
+
+    对不上通常是周期、口径或数据版本不同。message 用引用写（放进草稿），text 是算好的数字（放进 warnings），
+    needs 是说明里要同时引用到的两边路径前缀。
+    """
+    by_type: dict[str, list[str]] = {}
+    for name, src in sources.items():
+        by_type.setdefault(src["type"], []).append(name)
+    out = []
+    for fn in by_type.get("factors", []):
+        fd = sources[fn]["data"]
+        rates = [(i, f) for i, f in enumerate(fd["factors"])
+                 if all(isinstance(f.get(k), (int, float)) and 0 < f[k] <= 1 for k in ("base", "current"))]
+        for dn in by_type.get("dimensions", []):
+            ov = sources[dn]["data"]["overall"]
+            if ov.get("type") != "rate" or not rates or not ov.get("base") or not ov.get("current"):
+                continue
+            gap = lambda f: max(abs(f["base"] / ov["base"] - 1), abs(f["current"] / ov["current"] - 1))  # noqa: E731
+            i, f = min(rates, key=lambda x: gap(x[1]))
+            if gap(f) <= 0.02:
+                continue
+            fp = f"factors{_sel(fd['factors'], 'name', f['name'], i)}"
+            out.append({
+                "message": f"{fn} 的{f['name']} {R(fn, fp + '.base', 'pct.2')} → {R(fn, fp + '.current', 'pct.2')}，"
+                           f"{dn} 的整体 {R(dn, 'overall.base', 'pct.2')} → {R(dn, 'overall.current', 'pct.2')}，两个来源对不上",
+                "text": f"{fn} 的{f['name']} {viz.fmt_pct(f['base'], 2)} → {viz.fmt_pct(f['current'], 2)}，"
+                        f"{dn} 的整体 {viz.fmt_pct(ov['base'], 2)} → {viz.fmt_pct(ov['current'], 2)}，两个来源对不上",
+                "needs": ["{{" + f"{fn}:factors", "{{" + f"{dn}:overall"]})
+        for cn in by_type.get("confirm", []):
+            w = sources[cn]["data"]["window"]
+            total = w["mean"] * w["days"]
+            ratio = total / fd["current"] if fd.get("current") else 0
+            if not (0.5 < ratio < 2) or abs(ratio - 1) <= 0.02:
+                continue  # 差太远多半不是同一个指标，不提示
+            out.append({
+                "message": f"{cn} 的窗口合计（均值 {R(cn, 'window.mean', 'num')} × {R(cn, 'window.days', 'int')} 天）"
+                           f"和 {fn} 的本期 {fd['target']} {R(fn, 'current', 'num')} 对不上（如果是同一个指标、同一段时间）",
+                "text": f"{cn} 的窗口合计 {viz.fmt_num(total)} 和 {fn} 的本期 {fd['target']} {viz.fmt_num(fd['current'])} 对不上"
+                        f"（如果是同一个指标、同一段时间）",
+                "needs": ["{{" + f"{cn}:window", "{{" + f"{fn}:current"]})
+    return out
+
+
+SKELETONS = {"funnel": skeleton_funnel, "ab": skeleton_ab, "retention": skeleton_retention, "eda": skeleton_eda,
+             "confirm": skeleton_confirm, "factors": skeleton_factors, "dimensions": skeleton_dimensions,
+             "reconcile": skeleton_reconcile, "usage": skeleton_usage, "feasibility": skeleton_feasibility}
 
 
 def make_skeleton(sources: dict, source_args: list[str]) -> dict:
@@ -1160,11 +1499,19 @@ def make_skeleton(sources: dict, source_args: list[str]) -> dict:
         if not spec["headline"]:
             spec["headline"] = part.get("headline", "")
             spec["level"] = part.get("level", "info")
-        spec["kpis"] += part.get("kpis", [])
-        spec["scope"] += part.get("scope", [])
-        spec["findings"] += part.get("findings", [])
-        spec["limitations"] += part.get("limitations", [])
-        spec["actions"] += part.get("actions", [])
+        for key in ("kpis", "scope", "findings", "limitations", "actions", "next_steps"):
+            spec[key] += part.get(key, [])
+        spec["facts"].update(part.get("facts", {}))
+    origins = [row[1] for row in spec["scope"] if row[0] == "来源"]
+    spec["scope"] = [row for row in spec["scope"] if row[0] != "来源"] + ([["来源", "；".join(origins)]] if origins else [])
+    actions = []
+    for a in spec["actions"]:
+        a = {"priority": a.get("priority"), "action": a.get("action"), "expected": a.get("expected", f"{TODO_MARK}：预期收益】"),
+             "cost": a.get("cost", f"{TODO_MARK}：成本或风险】"), "owner": a.get("owner"), "due": a.get("due", f"{TODO_MARK}：时间】")}
+        if a not in actions:
+            actions.append(a)
+    spec["actions"] = actions
+    spec["limitations"] += [f"{TODO_MARK}：{c['message']}，说明哪个为准或为什么不同】" for c in cross_source_checks(sources)]
     spec["kpis"] = spec["kpis"][:4]
     spec["summary"] = [f"{TODO_MARK}：三条以内，每条一个结论 + 一个关键数字】"]
     spec["limitations"].append(f"{TODO_MARK}：样本、口径、归因上的限制】")
@@ -1248,7 +1595,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     report = {
         "html_report": os.path.abspath(args.html) if args.html else None,
         "markdown": os.path.abspath(args.md) if args.md else None,
-        "sources": {h["name"]: {"type": h["type"], "verdict": (h["verdict"] or {}).get("title"), "blocking": h["blocking"]}
+        "sources": {h["name"]: {"type": h["type"], "verdict": h["verdict_title"], "blocking": h["blocking"]}
                     for h in result["health"]},
         "refs": len(ctx.trace),
         "numbers": {"bound": len(ctx.trace),
@@ -1256,7 +1603,10 @@ def cmd_build(args: argparse.Namespace) -> int:
                     "unmatched": [n for n in numbers if n["status"] == "unmatched"],
                     "uncheckable": ctx.cn_numbers},
         "errors": ctx.errors,
-        "warnings": review_spec(spec) + [f"来源 {name} 有阻断问题：{text}" for name, text in result["blocking"]],
+        "warnings": review_spec(spec) + [f"来源 {name} 有阻断问题：{text}" for name, text in result["blocking"]]
+                    + [f"来源之间对不上：{c['text']}。在 limitations 里引用两边的数字说明哪个为准或为什么不同"
+                       for c in cross_source_checks(sources)
+                       if not all(tok in json.dumps(spec.get("limitations") or [], ensure_ascii=False) for tok in c["needs"])],
     }
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if ctx.errors:
@@ -1294,23 +1644,22 @@ def cmd_lint(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="分析报告组装器（拾穗数据技能库）")
     sub = parser.add_subparsers(dest="command", required=True)
-    source_help = "来源：名称=JSON 路径，可重复；通常是其他分析脚本的 --json 输出"
 
     r = sub.add_parser("refs", help="列出来源中可引用的数字和建议写法")
-    r.add_argument("--source", action="append", default=[], required=True, help=source_help)
+    r.add_argument("--source", action="append", default=[], required=True, help="来源：名称=JSON 路径，可重复；通常是其他分析脚本的 --json 输出")
     r.add_argument("--grep", help="只显示路径包含该文本的条目")
     r.add_argument("--strings", action="store_true", help="同时列出文本字段")
     r.add_argument("--limit", type=int, default=200)
     r.set_defaults(func=cmd_refs)
 
     s = sub.add_parser("skeleton", help="根据来源生成报告规格草稿")
-    s.add_argument("--source", action="append", default=[], required=True, help=source_help)
+    s.add_argument("--source", action="append", default=[], required=True, help="来源：名称=JSON 路径，可重复；通常是其他分析脚本的 --json 输出")
     s.add_argument("--out", help="写入文件（同时打印到标准输出）")
     s.set_defaults(func=cmd_skeleton)
 
     b = sub.add_parser("build", help="规格 → HTML / Markdown 报告，并检查证据与数字溯源")
     b.add_argument("--spec", required=True, help="报告规格 JSON（见 references/spec-schema.md）")
-    b.add_argument("--source", action="append", default=[], help=source_help + "；覆盖 spec.sources 中的同名来源")
+    b.add_argument("--source", action="append", default=[], help="来源：名称=JSON 路径，可重复；通常是其他分析脚本的 --json 输出；覆盖 spec.sources 中的同名来源")
     b.add_argument("--html", help="输出 HTML 路径")
     b.add_argument("--md", help="输出 Markdown 路径（便于粘贴到文档）")
     b.add_argument("--strict", action="store_true", help="有未溯源数字或规格警告时返回非 0")
@@ -1318,7 +1667,7 @@ def main() -> int:
 
     li = sub.add_parser("lint", help="检查手写 Markdown 报告里的数字能否在来源中找到")
     li.add_argument("--text", required=True, help="Markdown 报告路径")
-    li.add_argument("--source", action="append", default=[], help=source_help)
+    li.add_argument("--source", action="append", default=[], help="来源：名称=JSON 路径，可重复；通常是其他分析脚本的 --json 输出")
     li.add_argument("--facts", help="补充事实 JSON：{名称: 数值 或 {value, source}}")
     li.set_defaults(func=cmd_lint)
 

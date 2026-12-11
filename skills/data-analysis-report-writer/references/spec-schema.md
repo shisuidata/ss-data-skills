@@ -19,7 +19,7 @@
 | `facts` | 对象 | 外部数字和派生数字，见下文 |
 | `headline` | 文本 | 一句话结论，必须带最关键的数字 |
 | `level` | 文本 | 结论横幅的语气：`good` / `warning` / `bad` / `info` |
-| `kpis` | 列表 | 指标卡：`{label, value, delta?, tone?, note?}`；`tone` 为 `good` / `bad` / `warning` / `neutral` |
+| `kpis` | 列表 | 指标卡：`{label, value, delta?, tone?, note?}`；`delta` 写这个指标自身的变化（如环比、差值），不写它对别的指标的贡献；`tone` 为 `good` / `bad` / `warning` / `neutral` |
 | `summary` | 列表 | 执行摘要，3 条以内 |
 | `scope` | 列表或对象 | 口径表：`[["对比", "4 月 vs 3 月"], ...]` |
 | `findings` | 列表 | 核心发现，见下文 |
@@ -29,6 +29,31 @@
 | `next_steps` | 列表 | 下一步 |
 
 所有文本字段都可以写引用，也可以用 `**加粗**`。
+
+## 能识别的来源
+
+`report.py` 按 JSON 的字段判断来源类型，不需要声明。识别出类型后，`skeleton` 会生成对应的草稿，`build` 会在附录的来源表里写出结论标题，并把来源标出的阻断问题放到报告顶部。
+
+| 类型 | 来自 | 识别依据 | 阻断问题 |
+| --- | --- | --- | --- |
+| funnel | `funnel-analysis` 的 `funnel.py analyze` | `funnel`、`periods` | 漏斗人数不单调 |
+| ab | `ab-test-analysis` 的 `ab_test.py analyze` | `srm`、`comparisons` | SRM 异常 |
+| retention | `retention-cohort-analysis` 的 `retention.py analyze` | `retention`、`matrix` | 留存不单调 |
+| eda | `exploratory-data-analysis` 的 `eda.py profile` | `tables`、`issues` | P0 问题 |
+| confirm | `business-root-cause-analysis` 的 `decompose.py confirm` | `robust_z`、`baseline` | `fail` 检查 |
+| factors | `decompose.py factors` | `factors`、`check_sum` | `fail` 检查 |
+| dimensions | `decompose.py dimensions` | `overall`、`dimensions`、`ranking` | `fail` 检查 |
+| reconcile | `metric-definition-reviewer` 的 `metric_diff.py reconcile` | `comparisons`、`definitions` | `fail` 检查 |
+| usage | `dashboard-reviewer` 的 `dashboard_kit.py usage` | `sessions`、`weekly`、`refresh` | `fail` 检查 |
+| feasibility | `data-requirement-clarifier` 的 `req_check.py feasibility` | `coverage`、`maturity`、`questions` | `fail` 检查（阻塞问题） |
+
+识别不出类型的 JSON 也能引用，只是没有草稿、标准图和阻断提示。来源里没有需要的数字时（例如交叉拆解、逐日对比），可以写个脚本从原始数据汇总成 JSON，加进 `sources`，并在口径里写明它从哪份数据怎么算出来；不要把这些数字手抄进 `facts`。
+
+检查项有 `id` 时用 `[id=…]` 引用，例如 `{{confirm:checks[id=latest].title}}`；没有 `id` 的按位置引用：`{{dims:checks[0].title}}`。
+
+**来源之间的核对**：同时放了 factors 和 dimensions 时，因子分解里的比率（如转化率）要和维度拆解的整体比率对得上；同时放了 confirm 和 factors 时，异常窗口合计要和因子分解的本期值对得上（差距在一倍以内才认为是同一个指标）。对不上时 `skeleton` 会在限制里留一条待补充，`build` 会给 warning，直到 `limitations` 里同时引用了两边的数字、说明哪个为准或为什么不同。
+
+同一份报告可以放多个来源。例如原因分析报告用 `confirm` 说明异常成立，`factors` 说明哪个因子贡献最大，`dimensions` 说明集中在哪个维度。
 
 ## 引用语法
 
@@ -127,6 +152,13 @@ python3 scripts/report.py refs --source eda=eda.json --strings --grep issues
 | retention | `matrix` | 留存矩阵热力表 |
 | retention | `segments` | 批次对比的结构拆解表 |
 | eda | `issues` | 问题清单；`"levels": ["P0"]`、`"limit": 10` |
+| confirm | `history` | 异常窗口与历史同长度窗口的均值，本期高亮 |
+| factors | `contribution` | 各因子对目标变化的贡献（LMDI，相加等于总变化） |
+| dimensions | `segments` | 维度拆解表：比率型列结构效应和比率效应，可加型列贡献；`"dim"` 指定维度，默认取 `ranking` 第一个 |
+| reconcile | `bridge` | 两个口径之间每条规则贡献的差异（Shapley，含规则交互）；`"comparison": 1` 选第几组对比 |
+| usage | `weekly` | 每周打开看板的人数 |
+| usage | `modules` | 点开过各模块的会话占比 |
+| feasibility | `questions` | 待确认问题清单，阻塞问题排在前面 |
 
 通用字段：`source`（默认第一个来源）、`title`、`caption`。
 
@@ -149,12 +181,14 @@ python3 scripts/report.py refs --source eda=eda.json --strings --grep issues
 | `errors` | 引用写错（键名、选择器、格式），会列出可用的选项 | 必须修正，否则退出码为 1 |
 | `numbers.unmatched` | 正文里手写的数字在所有来源中都找不到 | 改成引用；外部数字写进 `facts` |
 | `numbers.matched_unbound` | 手写数字和来源一致但没有绑定 | 建议改成引用，来源更新后才会跟着变 |
-| `warnings` | 缺一句话结论、证据不足、因果措辞、空洞建议、缺负责人、缺限制、还有待补充、来源有阻断问题 | `--strict` 下必须清零 |
+| `warnings` | 缺一句话结论、证据不足、因果措辞、空洞建议、缺负责人、缺限制、还有待补充、来源有阻断问题、来源之间对不上 | `--strict` 下必须清零 |
+
+因果措辞只检查一句话结论、执行摘要和发现标题，这些是读者最可能单独转述的地方；解释、假设和建议里允许出现“由于”“导致”，但仍要和证据强度匹配。
 
 数字扫描会忽略这些写法：
 
-- 日期、年份；
+- 日期、年份，包括 `11-09` 这种月-日写法（后面跟“人、个、元、天”等单位时仍当数字）；
 - 带字母的编号（W2、P0、D7、Q2）；
-- 12 以内的整数（序号、计数）；
+- 12 以内的整数（序号、计数）。这类数字不检查，不代表可以手写：来自来源的计数（如“过去 8 周”）也要用引用，例如 `{{confirm:baseline.windows|len}}`；
 - 时间窗口参数（“7 天”）；
 - 方法参数（“95% 区间”）。

@@ -216,6 +216,7 @@ GMV 现在按支付成功订单金额统计，退款是否扣减还没定。
 - 把口径落成校验：`data-quality-rule-generator`
 - 修改已有口径：`data-lineage-impact-analyzer` 评估下游
 - 沉淀定义：`data-doc-writer`
+- 把对账结果写成给业务方的说明：`data-analysis-report-writer`（直接引用 `reconcile` 的 JSON）
 
 ## 示例 Prompt
 

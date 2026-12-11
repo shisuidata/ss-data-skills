@@ -1,6 +1,6 @@
 ---
 name: data-analysis-report-writer
-description: Use when turning analysis results, metrics, SQL outputs, or investigation notes into a structured data analysis report for business readers. Composes a bundled zero-dependency script's report spec into a self-contained HTML report plus Markdown, where every number is bound to a source JSON (outputs of ab-test, funnel, retention, EDA scripts or user-supplied facts) via {{source:path|format}} references, traced in an appendix, and linted for unsourced numbers, missing evidence, causal overclaiming, and vague actions. 中文触发词：分析报告、数据报告、专题报告、报告数字核对。
+description: Use when turning analysis results, metrics, SQL outputs, or investigation notes into a structured data analysis report for business readers. Composes a bundled zero-dependency script's report spec into a self-contained HTML report plus Markdown, where every number is bound to a source JSON (outputs of ab-test, funnel, retention, EDA, root-cause decomposition, metric reconciliation, dashboard usage and requirement feasibility scripts, or user-supplied facts) via {{source:path|format}} references, traced in an appendix, and linted for unsourced numbers, missing evidence, causal overclaiming, and vague actions. 中文触发词：分析报告、数据报告、专题报告、报告数字核对。
 metadata:
   category: 表达交付
   aliases: 分析报告、数据报告、报告写作、分析结论
@@ -20,6 +20,7 @@ metadata:
 - 转化下降、指标异常的原因分析报告
 - 活动复盘、专题分析、看板解读说明
 - 把多个分析结果合成一份报告（例如“体检 + 漏斗 + 留存”）
+- 原因分析、口径对账、看板使用情况、需求可行性的结果要写成给业务方看的报告
 - 检查一份已经写好的报告：里面的数字能否在数据里找到
 
 典型输入：
@@ -68,6 +69,7 @@ metadata:
    ```
 
    草稿已经绑定好关键数字和标准图表，叙述部分用「【待补充…】」占位。
+   能识别的来源有漏斗、A/B、留存、数据体检、异常确认、因子分解、维度拆解、口径对账、看板访问日志和需求可行性体检，类型按 JSON 字段自动判断，见 [规格说明](references/spec-schema.md#能识别的来源)。原因分析报告可以同时放 `decompose.py` 的 confirm、factors、dimensions 三份输出。
 3. **改写规格**：按 [写作指南](references/writing-guide.md) 改写标题、一句话结论、摘要、发现的解释和影响、原因假设、建议动作。需要别的数字时：
 
    ```bash
@@ -81,7 +83,7 @@ metadata:
    python3 scripts/report.py build --spec spec.json --html report.html --md report.md --strict
    ```
 
-   逐条处理输出里的 `errors`（引用写错）、`numbers.unmatched`（手写了来源里没有的数字）、`numbers.uncheckable`（用汉字写的数字，如“两成”“翻倍”“近半”）和 `warnings`（证据不足、因果措辞、空洞建议、没有负责人、还有待补充），直到 `--strict` 通过。
+   逐条处理输出里的 `errors`（引用写错）、`numbers.unmatched`（手写了来源里没有的数字）、`numbers.uncheckable`（用汉字写的数字，如“两成”“翻倍”“近半”）和 `warnings`（证据不足、因果措辞、空洞建议、没有负责人、还有待补充、来源之间对不上），直到 `--strict` 通过。
 5. **交付**：一句话结论 + 3 条以内摘要 + HTML 报告路径；Markdown 版本可直接粘贴到飞书 / Notion。
 
 检查已有报告：`python3 scripts/report.py lint --text report.md --source funnel=funnel.json`，会列出能对上的数字（并给出建议引用）、对不上的数字、无法核对的汉字数字，以及因果措辞和空洞建议。全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
