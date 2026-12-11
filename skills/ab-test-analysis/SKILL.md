@@ -57,7 +57,7 @@ metadata:
 
 ## 上下文建议
 
-推荐使用 [实验分析上下文模板](../../context/templates/experiment-context.md)。
+推荐使用 [实验分析上下文模板](references/context/templates/experiment-context.md)。
 
 最有价值的上下文是：分流方式、计划周期、护栏指标、实验期间是否有大促或版本发布。缺少护栏指标时，不能建议直接全量。
 
@@ -76,7 +76,7 @@ metadata:
 
    脚本输出 JSON：`srm`、`comparisons`、`checks`、`verdict`。`verdict` 是规则给出的**最低结论**，不能比它更乐观。
 
-   CSV 可以是 UTF-8 或 GBK，比例列支持 0/1、true/false、是/否、Y/N。非均分实验加 `--allocation A=0.9,B=0.1`；比率指标写成 `clicks/views:ratio`。全部参数见 [命令行参数](references/cli.md)。
+   CSV 可以是 UTF-8 或 GBK，比例列支持 0/1、true/false、是/否、Y/N。非均分实验加 `--allocation A=0.9,B=0.1`；比率指标写成 `clicks/views:ratio`。全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 3. **逐项检查有效性**：对照 [有效性检查清单](references/validity-checklist.md)，补充脚本无法判断的风险（污染、新奇效应、大促、版本发布、埋点变更）。
 4. **形成决策**：在脚本结论基础上加入业务判断：收益是否覆盖成本、风险是否可控。
 5. **交付**：Markdown 结论 + HTML 报告路径。

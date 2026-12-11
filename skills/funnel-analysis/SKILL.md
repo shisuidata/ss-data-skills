@@ -61,9 +61,9 @@ metadata:
 
 ## 上下文建议
 
-推荐使用 [漏斗分析上下文模板](../../context/templates/funnel-context.md) 准备结构化输入，也可以参考 [电商增长分析示例上下文](../../context/packs/ecommerce-growth-demo.md)。
+推荐使用 [漏斗分析上下文模板](references/context/templates/funnel-context.md) 准备结构化输入，也可以参考 [电商增长分析示例上下文](references/context/packs/ecommerce-growth-demo.md)。
 
-通用分析背景请参考 [数据分析上下文模板](../../context/templates/analysis-context.md)。
+通用分析背景请参考 [数据分析上下文模板](references/context/templates/analysis-context.md)。
 
 最有价值的上下文是：步骤定义、统计对象、时间窗口、对比期和分群维度。步骤或事件定义不清楚时，先定义漏斗，不要直接解释流失。
 
@@ -84,7 +84,7 @@ metadata:
 
    数据量很大（千万级事件）时，先用 [漏斗 SQL 模板](references/funnel-sql.md) 在仓库里算出有序漏斗人数，再用 `--summary` 输入汇总 JSON。
 
-   文件可以是 UTF-8 或 GBK。带时区的时间按 `--tz`（默认 +08:00）换算，不带时区的按业务时区处理。全部参数见 [命令行参数](references/cli.md)。
+   文件可以是 UTF-8 或 GBK。带时区的时间按 `--tz`（默认 +08:00）换算，不带时区的按业务时区处理。全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 3. **先看质量检查**：`checks` 里有 fail 时（例如后一步人数多于前一步），先修口径，不要解读转化率。
 4. **读拆解结果**：
    - `comparison.steps[].share_of_change`：整体变化中每一步的占比，各步相加为 100%

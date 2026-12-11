@@ -66,7 +66,7 @@ metadata:
 
 ## 上下文建议
 
-推荐使用 [实时管道上下文模板](../../context/templates/stream-context.md)。需要接入新数据源时，补充 [工具集成上下文模板](../../context/templates/tool-integration-context.md)。
+推荐使用 [实时管道上下文模板](references/context/templates/stream-context.md)。需要接入新数据源时，补充 [工具集成上下文模板](references/context/templates/tool-integration-context.md)。
 
 最有价值的上下文是：消息量级、延迟要求、Key 基数、一致性需求和下游系统写入能力。
 
@@ -94,7 +94,7 @@ python3 scripts/estimate.py kafka --peak-qps 5000 --message-bytes 800 --retentio
 python3 scripts/estimate.py checkpoint --state-gb 40 --interval-s 300 --changed-ratio 0.2 --upload-mbps 200
 ```
 
-全部参数见 [命令行参数](references/cli.md)。
+全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 
 `--keys` 是 TTL 内出现过的不同 Key 数，不是日活。结果是数量级估算，用来发现明显不合理的配置，上线前必须压测。
 

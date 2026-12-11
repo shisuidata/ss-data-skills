@@ -63,15 +63,15 @@ metadata:
 
 优先使用这些模板准备上下文：
 
-- [报告上下文模板](../../context/templates/report-context.md)：适合经营看板、管理层看板和周期复盘看板
-- [分析上下文模板](../../context/templates/analysis-context.md)：适合转化、留存、增长、用户行为类看板
-- [指标上下文模板](../../context/templates/metric-context.md)：适合指标口径争议较多的看板
+- [报告上下文模板](references/context/templates/report-context.md)：适合经营看板、管理层看板和周期复盘看板
+- [分析上下文模板](references/context/templates/analysis-context.md)：适合转化、留存、增长、用户行为类看板
+- [指标上下文模板](references/context/templates/metric-context.md)：适合指标口径争议较多的看板
 
 如果看板强依赖行业业务，建议额外补充行业上下文：
 
-- [电商行业上下文](../../context/industries/ecommerce.md)
-- [SaaS 行业上下文](../../context/industries/saas.md)
-- [内容社区行业上下文](../../context/industries/content-community.md)
+- [电商行业上下文](references/context/industries/ecommerce.md)
+- [SaaS 行业上下文](references/context/industries/saas.md)
+- [内容社区行业上下文](references/context/industries/content-community.md)
 
 上下文不足时，可以先做结构性审查，但必须标记假设，不能编造指标口径或业务规则。
 
@@ -92,7 +92,7 @@ metadata:
 python3 scripts/dashboard_kit.py review --spec dashboard.json --html prototype.html
 ```
 
-格式见 [看板描述格式](references/spec-format.md)，示例见 `assets/example_spec.json`，全部参数见 [命令行参数](references/cli.md)。
+格式见 [看板描述格式](references/spec-format.md)，示例见 `assets/example_spec.json`，全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 
 脚本只检查结构问题，比如没有主指标、没有下钻路径、用了双轴图。指标对不对、业务上该不该看，由你结合上下文判断。原型里的数字只能来自用户材料，没有数据时写“待接入”，不要编造。
 

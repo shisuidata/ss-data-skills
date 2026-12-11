@@ -71,7 +71,7 @@ metadata:
 
 ## 上下文建议
 
-推荐使用 [SQL 审查上下文模板](../../context/templates/sql-review-context.md)。
+推荐使用 [SQL 审查上下文模板](references/context/templates/sql-review-context.md)。
 
 最有价值的上下文是：执行引擎、表结构、分区字段、指标口径、期望结果粒度和数据量级。缺少表结构时仍可审查 SQL 结构，但字段唯一性、Join 放大和性能判断必须降级为风险提示。
 
@@ -98,7 +98,7 @@ metadata:
 python3 scripts/sql_lint.py check --sql query.sql --dialect spark --partition-col dt
 ```
 
-全部参数见 [命令行参数](references/cli.md)。接入 CI 时加 `--fail-on P0`。
+全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。接入 CI 时加 `--fail-on P0`。
 
 脚本能发现左连接被 WHERE 变成内连接、`= NULL`、缺关联条件、`NOT IN` 子查询、窗口函数缺排序、时间边界漏数、分区裁剪失效等写法。`confidence=low` 的结果依赖表结构，必须结合表结构确认。脚本没有发现问题，不代表口径正确，业务逻辑仍要按审查流程看。
 

@@ -57,16 +57,16 @@ metadata:
 
 优先使用这些模板准备上下文：
 
-- [表设计上下文模板](../../context/templates/table-context.md)：适合表说明和字段字典
-- [SQL 审查上下文模板](../../context/templates/sql-review-context.md)：适合 SQL 任务文档
-- [指标上下文模板](../../context/templates/metric-context.md)：适合指标口径文档
-- [报告上下文模板](../../context/templates/report-context.md)：适合看板或数据产品说明
+- [表设计上下文模板](references/context/templates/table-context.md)：适合表说明和字段字典
+- [SQL 审查上下文模板](references/context/templates/sql-review-context.md)：适合 SQL 任务文档
+- [指标上下文模板](references/context/templates/metric-context.md)：适合指标口径文档
+- [报告上下文模板](references/context/templates/report-context.md)：适合看板或数据产品说明
 
 如果文档面向特定业务域，建议补充行业上下文：
 
-- [电商行业上下文](../../context/industries/ecommerce.md)
-- [SaaS 行业上下文](../../context/industries/saas.md)
-- [内容社区行业上下文](../../context/industries/content-community.md)
+- [电商行业上下文](references/context/industries/ecommerce.md)
+- [SaaS 行业上下文](references/context/industries/saas.md)
+- [内容社区行业上下文](references/context/industries/content-community.md)
 
 上下文不足时，输出可填写的文档骨架，并把缺失信息列为待补充项。
 
@@ -87,7 +87,7 @@ metadata:
 python3 scripts/doc_gen.py draft --ddl table.sql --sql job.sql --eda eda.json --eda-table orders --format md --out doc.md
 ```
 
-`--format` 可选 `md`、`yaml`、`dbt`。给检索系统、语义层或自动化工具用时输出 `yaml` 或 `dbt`。示例 DDL 见 `assets/example_ddl.sql`，全部参数见 [命令行参数](references/cli.md)。
+`--format` 可选 `md`、`yaml`、`dbt`。给检索系统、语义层或自动化工具用时输出 `yaml` 或 `dbt`。示例 DDL 见 `assets/example_ddl.sql`，全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 
 脚本只整理能从材料里确定的信息，业务含义、使用边界和负责人写成【待补充】。你可以根据用户提供的上下文填写，不能猜测。
 

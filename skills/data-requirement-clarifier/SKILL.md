@@ -69,7 +69,7 @@ metadata:
 
 ## 上下文建议
 
-推荐使用 [通用数据任务上下文模板](../../context/templates/data-task-context.md)。
+推荐使用 [通用数据任务上下文模板](references/context/templates/data-task-context.md)。
 
 最有价值的上下文是：业务目标、使用方、时间范围、候选指标、期望产出和截止时间。缺少这些信息时，先输出待确认问题，不要直接进入 SQL 或方案设计。
 

@@ -60,14 +60,14 @@ metadata:
 
 优先使用这些模板准备上下文：
 
-- [通用数据任务上下文](../../context/templates/data-task-context.md)
-- [报告上下文模板](../../context/templates/report-context.md)
+- [通用数据任务上下文](references/context/templates/data-task-context.md)
+- [报告上下文模板](references/context/templates/report-context.md)
 
 如果日报涉及行业业务，可以补充：
 
-- [电商行业上下文](../../context/industries/ecommerce.md)
-- [SaaS 行业上下文](../../context/industries/saas.md)
-- [内容社区行业上下文](../../context/industries/content-community.md)
+- [电商行业上下文](references/context/industries/ecommerce.md)
+- [SaaS 行业上下文](references/context/industries/saas.md)
+- [内容社区行业上下文](references/context/industries/content-community.md)
 
 上下文不足时，只整理已知事项，不要编造成果、进度或风险。
 

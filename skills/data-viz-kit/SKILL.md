@@ -47,7 +47,7 @@ metadata:
 
 ## 上下文建议
 
-推荐使用 [报告上下文模板](../../context/templates/report-context.md) 说明受众和决策场景；汇报类任务同时参考 [PPT 汇报上下文模板](../../context/templates/presentation-context.md)。
+推荐使用 [报告上下文模板](references/context/templates/report-context.md) 说明受众和决策场景；汇报类任务同时参考 [PPT 汇报上下文模板](references/context/templates/presentation-context.md)。
 
 受众决定涨跌色约定和信息密度。缺少受众时按“业务负责人 + 好坏色约定”处理，并在输出中写明假设。
 
@@ -65,7 +65,7 @@ metadata:
 
 ## 工具
 
-`scripts/` 下的脚本只依赖 Python 3.9+ 标准库：
+`scripts/` 下的脚本只依赖 Python 3.9+ 标准库，Windows 上把 `python3` 换成 `python` 或 `py -3`：
 
 | 文件 | 作用 |
 | --- | --- |

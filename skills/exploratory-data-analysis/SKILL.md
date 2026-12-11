@@ -57,7 +57,7 @@ metadata:
 
 ## 上下文建议
 
-推荐使用 [数据分析上下文模板](../../context/templates/analysis-context.md)；表结构信息可参考 [数据表上下文模板](../../context/templates/table-context.md)。
+推荐使用 [数据分析上下文模板](references/context/templates/analysis-context.md)；表结构信息可参考 [数据表上下文模板](references/context/templates/table-context.md)。
 
 最有价值的上下文是：分析目标、预期粒度和主键、多表关联关系。没有真实数据时，只能输出检查清单，不能声称发现了具体的缺失率或分布。
 
@@ -78,7 +78,7 @@ metadata:
    - 大文件：`--max-rows 500000` 在全表上随机抽样，报告会标注；主键和关联检查建议全量运行
    - xlsx 有多个工作表时：`--sheet orders=订单明细`
    - 业务时区不是北京时间时：`--tz -05:00`
-   - 全部参数见 [命令行参数](references/cli.md)
+   - 全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`
 2. **确认粒度**：根据主键检查结果和字段画像，写出“一行代表 ___”。主键重复时先弄清是重复数据还是粒度理解错了。
 3. **处理问题清单**：脚本已按 P0 / P1 / P2 分级，每条带影响和建议。逐条判断是数据问题还是业务现象（例如负金额可能是退款，突增可能是大促）。检查项说明见 [检查项说明](references/checks.md)。
 4. **推断字段含义**：类型是脚本推断的，含义要结合字段名和取值推测，并明确标注“推测”。

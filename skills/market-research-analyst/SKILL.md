@@ -55,15 +55,15 @@ metadata:
 
 优先使用这些模板准备上下文：
 
-- [报告上下文模板](../../context/templates/report-context.md)
-- [PPT 汇报上下文](../../context/templates/presentation-context.md)
-- [通用数据任务上下文](../../context/templates/data-task-context.md)
+- [报告上下文模板](references/context/templates/report-context.md)
+- [PPT 汇报上下文](references/context/templates/presentation-context.md)
+- [通用数据任务上下文](references/context/templates/data-task-context.md)
 
 如果研究对象属于已有行业包，可以补充：
 
-- [电商行业上下文](../../context/industries/ecommerce.md)
-- [SaaS 行业上下文](../../context/industries/saas.md)
-- [内容社区行业上下文](../../context/industries/content-community.md)
+- [电商行业上下文](references/context/industries/ecommerce.md)
+- [SaaS 行业上下文](references/context/industries/saas.md)
+- [内容社区行业上下文](references/context/industries/content-community.md)
 
 如果需要最新事实，应要求用户提供资料、链接或允许联网检索；没有来源时只能输出研究框架和待验证假设。检索和引用按下面的“信息搜集规则”执行。
 

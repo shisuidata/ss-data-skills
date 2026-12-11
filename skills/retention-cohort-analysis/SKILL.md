@@ -62,9 +62,9 @@ metadata:
 
 ## 上下文建议
 
-推荐使用 [留存 Cohort 分析上下文模板](../../context/templates/cohort-context.md) 准备结构化输入。
+推荐使用 [留存 Cohort 分析上下文模板](references/context/templates/cohort-context.md) 准备结构化输入。
 
-通用分析背景请参考 [数据分析上下文模板](../../context/templates/analysis-context.md)。
+通用分析背景请参考 [数据分析上下文模板](references/context/templates/analysis-context.md)。
 
 最有价值的上下文是：起点行为、回访行为、时间口径（自然日 / 滚动 24 小时）、Cohort 粒度和分群维度。时间口径不明确时，必须先确认，不能混用。
 
@@ -84,7 +84,7 @@ metadata:
 
    数据量很大时，先用 [留存 SQL 模板](references/retention-sql.md) 在仓库里汇总，再用 `--summary` 输入。
 
-   列名不同时用 `--user-col`、`--event-col`、`--time-col` 指定。文件可以是 UTF-8 或 GBK。批次按业务时区划分：带时区的时间按 `--tz`（默认 +08:00）换算，UTC 数据不用手工转换。全部参数见 [命令行参数](references/cli.md)。
+   列名不同时用 `--user-col`、`--event-col`、`--time-col` 指定。文件可以是 UTF-8 或 GBK。批次按业务时区划分：带时区的时间按 `--tz`（默认 +08:00）换算，UTC 数据不用手工转换。全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 3. **先看质量检查**：成熟度、样本量、自然日与滚动口径的差距、回访事件是否被动。
 4. **读结果**：
    - `curve`：固定批次集合上的留存曲线，后段是否趋平

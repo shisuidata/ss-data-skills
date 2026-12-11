@@ -60,7 +60,7 @@ metadata:
 
 ## 上下文建议
 
-推荐使用 [机器学习上下文模板](../../context/templates/ml-context.md) 补充建模目标、样本定义和数据来源。
+推荐使用 [机器学习上下文模板](references/context/templates/ml-context.md) 补充建模目标、样本定义和数据来源。
 
 最有价值的上下文是：预测目标、样本构造时间点、可用表结构和已知高价值信号。缺少真实数据样例时，先设计特征框架和待确认清单。
 
@@ -84,7 +84,7 @@ python3 scripts/leakage_check.py check --csv features.csv --label churned --asof
   --feature-time logins_30d=last_login_time --exclude customer_id
 ```
 
-示例见 `assets/example_features.csv`，全部参数见 [命令行参数](references/cli.md)。
+示例见 `assets/example_features.csv`，全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 
 脚本检查时间穿越、单特征异常强、缺失与标签强相关和结果类字段名。结果是线索，要结合特征生成时间确认。没有发现问题不能证明没有泄漏，多个特征组合造成的泄漏查不出来。
 

@@ -58,9 +58,9 @@ metadata:
 
 优先使用这些模板准备上下文：
 
-- [工具集成上下文模板](../../context/templates/tool-integration-context.md)
-- [通用数据任务上下文](../../context/templates/data-task-context.md)
-- [SQL 审查上下文模板](../../context/templates/sql-review-context.md)
+- [工具集成上下文模板](references/context/templates/tool-integration-context.md)
+- [通用数据任务上下文](references/context/templates/data-task-context.md)
+- [SQL 审查上下文模板](references/context/templates/sql-review-context.md)
 
 如果用户不能确认工具是否有 API，应先让用户补充官方文档、控制台截图或接口说明；没有证据时只能列出待确认问题。
 

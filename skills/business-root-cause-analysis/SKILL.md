@@ -61,15 +61,15 @@ metadata:
 
 优先使用这些模板准备上下文：
 
-- [分析上下文模板](../../context/templates/analysis-context.md)：适合指标异常和专题归因
-- [指标上下文模板](../../context/templates/metric-context.md)：适合口径不清或指标争议
-- [报告上下文模板](../../context/templates/report-context.md)：适合后续沉淀成复盘报告
+- [分析上下文模板](references/context/templates/analysis-context.md)：适合指标异常和专题归因
+- [指标上下文模板](references/context/templates/metric-context.md)：适合口径不清或指标争议
+- [报告上下文模板](references/context/templates/report-context.md)：适合后续沉淀成复盘报告
 
 如果问题明显属于某个行业，建议补充行业上下文：
 
-- [电商行业上下文](../../context/industries/ecommerce.md)
-- [SaaS 行业上下文](../../context/industries/saas.md)
-- [内容社区行业上下文](../../context/industries/content-community.md)
+- [电商行业上下文](references/context/industries/ecommerce.md)
+- [SaaS 行业上下文](references/context/industries/saas.md)
+- [内容社区行业上下文](references/context/industries/content-community.md)
 
 上下文不足时，先输出假设树和验证数据需求，不要直接断言原因。
 
@@ -99,7 +99,7 @@ python3 scripts/decompose.py dimensions --csv segments.csv --period-col period -
   --dim channel --dim device --numerator paid --denominator uv --html rca.html
 ```
 
-示例数据见 `assets/`，全部参数见 [命令行参数](references/cli.md)。
+示例数据见 `assets/`，全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 
 - `confirm` 的结论是 `data_issue` 时先排查数据；是 `normal` 时说明这可能只是正常波动，不要进入业务归因。
 - `dimensions` 要求同一粒度的数据。各维度合计不一致时会报错，这通常是数据被重复计算。

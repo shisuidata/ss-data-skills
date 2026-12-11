@@ -59,15 +59,15 @@ metadata:
 
 优先使用这些模板准备上下文：
 
-- [通用数据任务上下文](../../context/templates/data-task-context.md)：适合描述任务、依赖和影响范围
-- [SQL 审查上下文模板](../../context/templates/sql-review-context.md)：适合 SQL 逻辑错误类事故
-- [报告上下文模板](../../context/templates/report-context.md)：适合面向业务方或管理层复盘
+- [通用数据任务上下文](references/context/templates/data-task-context.md)：适合描述任务、依赖和影响范围
+- [SQL 审查上下文模板](references/context/templates/sql-review-context.md)：适合 SQL 逻辑错误类事故
+- [报告上下文模板](references/context/templates/report-context.md)：适合面向业务方或管理层复盘
 
 如果事故发生在行业业务链路中，建议补充行业上下文：
 
-- [电商行业上下文](../../context/industries/ecommerce.md)
-- [SaaS 行业上下文](../../context/industries/saas.md)
-- [内容社区行业上下文](../../context/industries/content-community.md)
+- [电商行业上下文](references/context/industries/ecommerce.md)
+- [SaaS 行业上下文](references/context/industries/saas.md)
+- [内容社区行业上下文](references/context/industries/content-community.md)
 
 上下文不足时，先输出复盘草稿和待补充事实，不要编造精确时间、影响人数或责任人。
 

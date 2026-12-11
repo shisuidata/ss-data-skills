@@ -54,7 +54,7 @@ metadata:
 
 ## 上下文建议
 
-推荐使用 [报告写作上下文模板](../../context/templates/report-context.md)。
+推荐使用 [报告写作上下文模板](references/context/templates/report-context.md)。
 
 最有价值的上下文是：读者是谁、他们要做什么决策、同期发生了哪些业务事件。缺少读者和决策时，报告容易写成“数据罗列”。
 
@@ -84,7 +84,7 @@ metadata:
    逐条处理输出里的 `errors`（引用写错）、`numbers.unmatched`（手写了来源里没有的数字）、`numbers.uncheckable`（用汉字写的数字，如“两成”“翻倍”“近半”）和 `warnings`（证据不足、因果措辞、空洞建议、没有负责人、还有待补充），直到 `--strict` 通过。
 5. **交付**：一句话结论 + 3 条以内摘要 + HTML 报告路径；Markdown 版本可直接粘贴到飞书 / Notion。
 
-检查已有报告：`python3 scripts/report.py lint --text report.md --source funnel=funnel.json`，会列出能对上的数字（并给出建议引用）、对不上的数字、无法核对的汉字数字，以及因果措辞和空洞建议。全部参数见 [命令行参数](references/cli.md)。
+检查已有报告：`python3 scripts/report.py lint --text report.md --source funnel=funnel.json`，会列出能对上的数字（并给出建议引用）、对不上的数字、无法核对的汉字数字，以及因果措辞和空洞建议。全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 
 不能执行代码时：按同样的结构手写，每个数字后注明来源字段，并在结尾写明“数字未经脚本核对”。
 

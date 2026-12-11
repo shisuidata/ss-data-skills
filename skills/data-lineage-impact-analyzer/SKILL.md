@@ -56,10 +56,10 @@ metadata:
 
 优先使用这些模板准备上下文：
 
-- [表设计上下文模板](../../context/templates/table-context.md)
-- [SQL 审查上下文模板](../../context/templates/sql-review-context.md)
-- [通用数据任务上下文](../../context/templates/data-task-context.md)
-- [报告上下文模板](../../context/templates/report-context.md)
+- [表设计上下文模板](references/context/templates/table-context.md)
+- [SQL 审查上下文模板](references/context/templates/sql-review-context.md)
+- [通用数据任务上下文](references/context/templates/data-task-context.md)
+- [报告上下文模板](references/context/templates/report-context.md)
 
 上下文不足时，只能输出影响评估框架和待补充血缘信息，不要假设不存在的下游。
 
@@ -88,7 +88,7 @@ python3 scripts/lineage.py impact --edges edges.csv --assets assets.csv \
 python3 scripts/lineage.py impact --manifest target/manifest.json --target fct_orders --change semantic_change
 ```
 
-示例见 `assets/`，全部参数见 [命令行参数](references/cli.md)。
+示例见 `assets/`，全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 
 结果只覆盖已知血缘。临时 SQL、Excel 和外部系统通常不在血缘里，字段或表下线前要用查询日志核对最近的读取记录。
 

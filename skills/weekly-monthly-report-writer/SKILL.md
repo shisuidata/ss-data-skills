@@ -65,7 +65,7 @@ metadata:
 
 ## 上下文建议
 
-推荐使用 [报告写作上下文模板](../../context/templates/report-context.md) 的简化版本。
+推荐使用 [报告写作上下文模板](references/context/templates/report-context.md) 的简化版本。
 
 最有价值的上下文是：周期、目标读者、事项列表、结果影响、风险阻塞和下周期计划。只有零散事项时，先归类成工作主线，不要按时间顺序写流水账。
 

@@ -64,7 +64,7 @@ metadata:
 
 ## 上下文建议
 
-推荐使用 [PPT 汇报上下文模板](../../context/templates/presentation-context.md)。
+推荐使用 [PPT 汇报上下文模板](references/context/templates/presentation-context.md)。
 
 最有价值的上下文是：目标受众、演示目标、时长、页数限制、核心结论、已有材料和决策诉求。缺少受众时，默认按业务负责人处理，并在输出中标记该假设。
 

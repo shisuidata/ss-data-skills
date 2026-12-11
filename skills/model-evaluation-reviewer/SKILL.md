@@ -63,7 +63,7 @@ metadata:
 
 ## 上下文建议
 
-推荐使用 [机器学习上下文模板](../../context/templates/ml-context.md)。
+推荐使用 [机器学习上下文模板](references/context/templates/ml-context.md)。
 
 最有价值的上下文是：业务目标、模型用途、样本构造方式、正负样本比、指标数值和基线。缺少测试集构造说明时，不能确认离线结论可信。
 
@@ -90,7 +90,7 @@ python3 scripts/eval_metrics.py rank --csv preds.csv --query q --relevance r --s
 python3 scripts/eval_metrics.py psi --base train.csv --current online.csv --col score
 ```
 
-示例见 `assets/example_predictions.csv`，全部参数见 [命令行参数](references/cli.md)。
+示例见 `assets/example_predictions.csv`，全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 
 脚本给出置信区间、基线差异、校准、收益最大的阈值和时间稳定性。测试集是否泄露、指标是否匹配业务，脚本判断不了，要按上面的框架审查。没有预测文件时，用用户给的数字审查，并说明无法核算置信区间。
 

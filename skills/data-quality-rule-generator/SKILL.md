@@ -71,7 +71,7 @@ metadata:
 
 ## 上下文建议
 
-推荐使用 [表设计上下文模板](../../context/templates/table-context.md) 或 [SQL 审查上下文模板](../../context/templates/sql-review-context.md)。
+推荐使用 [表设计上下文模板](references/context/templates/table-context.md) 或 [SQL 审查上下文模板](references/context/templates/sql-review-context.md)。
 
 最有价值的上下文是：表粒度、主键、分区字段、更新频率、SLA、核心指标和历史波动范围。缺少历史波动时，可以给出默认监控思路，但阈值必须标记为假设。
 
@@ -99,7 +99,7 @@ python3 scripts/dq_rules.py generate --schema table.json --sql rules.sql --dbt s
 python3 scripts/dq_rules.py generate --eda eda.json --table orders --partition dt --sql rules.sql
 ```
 
-表结构格式见 [表结构格式](references/schema-format.md)，示例见 `assets/example_schema.json`，全部参数见 [命令行参数](references/cli.md)。
+表结构格式见 [表结构格式](references/schema-format.md)，示例见 `assets/example_schema.json`，全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
 
 `assumptions` 里的规则依据是假设，比如阈值不是用户给的，或者规则来自样本体检。把它们列进“设计假设”，上线前确认。
 
