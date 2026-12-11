@@ -84,7 +84,7 @@
 | [数据汇报 PPT 架构](skills/data-presentation-architect/SKILL.md) | 把报告、项目进展或技术内容整理成 PPT 叙事大纲 |
 | [拾穗图表规范](skills/data-viz-kit/SKILL.md) | 按中文业务习惯选图、配色、格式化数字，生成自包含 HTML 数据报告 |
 | [数据文档写作](skills/data-doc-writer/SKILL.md) | 从 DDL、SQL 和体检结果生成文档草稿，输出 Markdown、YAML 和 dbt |
-| [数据事故复盘](skills/data-incident-postmortem-writer/SKILL.md) | 写数据事故复盘，沉淀影响、时间线、根因和预防措施 |
+| [数据事故复盘](skills/data-incident-postmortem-writer/SKILL.md) | 写数据事故复盘，沉淀影响、时间线、根因和预防措施；有数据时核算精确影响和看到错误数据的人 |
 
 ## 常见工作流
 

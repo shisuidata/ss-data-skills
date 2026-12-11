@@ -89,7 +89,7 @@
 | 数据已经算完，要写正式报告 | [数据分析报告写作](skills/data-analysis-report-writer/SKILL.md) | HTML + Markdown 报告：结论、发现、假设、建议，数字可溯源 |
 | 要把分析讲给老板或业务方 | [数据汇报 PPT 架构](skills/data-presentation-architect/SKILL.md) | PPT 结构、每页标题、图表建议、讲稿提示 |
 | 要把结论画成图或发一份数据报告页面 | [拾穗图表规范](skills/data-viz-kit/SKILL.md) | 选图、配色、中文数字格式、自包含 HTML 报告 |
-| 数据事故需要复盘和同步 | [数据事故复盘](skills/data-incident-postmortem-writer/SKILL.md) | 影响范围、时间线、根因、预防措施 |
+| 数据事故需要复盘和同步 | [数据事故复盘](skills/data-incident-postmortem-writer/SKILL.md) | 影响范围、时间线、根因、预防措施；影响核算和暴露名单 HTML |
 
 ## 按角色找
 

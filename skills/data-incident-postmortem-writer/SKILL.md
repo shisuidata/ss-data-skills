@@ -1,9 +1,9 @@
 ---
 name: data-incident-postmortem-writer
-description: Use when writing a data incident postmortem for failed partitions, wrong dashboard numbers, metric definition changes, SQL logic bugs, backfill mistakes, SLA misses, or data pipeline incidents. 中文触发词：数据事故复盘、事故报告、看板数字错了、补数事故。
+description: Use when writing a data incident postmortem for failed partitions, wrong dashboard numbers, metric definition changes, SQL logic bugs, backfill mistakes, SLA misses, or data pipeline incidents, including quantifying impact from before/after data and who saw wrong numbers. 中文触发词：数据事故复盘、事故报告、看板数字错了、补数事故、事故影响核算。
 metadata:
   category: 文档协作
-  aliases: 事故复盘、数据问题复盘、数据事故报告
+  aliases: 事故复盘、数据问题复盘、数据事故报告、事故影响核算
 ---
 
 # Data Incident Postmortem Writer
@@ -54,6 +54,7 @@ metadata:
 - 根因分析：代码、调度、依赖、权限、口径、沟通、流程
 - 修复过程和补数方案
 - 已采取和计划采取的预防措施
+- 修复前后两版数据的导出、受影响看板的访问日志（用于核算，见下文）
 
 ## 上下文建议
 
@@ -80,6 +81,31 @@ metadata:
 | S3 | 非核心数据异常，或发现及时、没有造成实际影响 |
 
 等级依据必须写明。信息不足时写“待确认”，不要为了显得严重或不严重而下结论。
+
+## 用数据核算
+
+复盘里最容易写错的是影响和时长：“少算约 18%”常常是估的，影响范围常常只写了被发现的那天，发现时长跨天时也容易算错。能拿到数据时先核算：
+
+```bash
+python3 scripts/postmortem.py impact --before wrong.csv --after fixed.csv --key dt --key channel --metric gmv --claimed -0.18 --reported-scope dt=2026-05-20 --html impact.html
+python3 scripts/postmortem.py timeline --timeline timeline.csv --access-log access_log.csv --role-col role --html timeline.html
+```
+
+输入格式见 [核算输入格式](references/timeline-format.md)，示例见 `assets/`，全部参数见 [命令行参数](references/cli.md)，Windows 上把 `python3` 换成 `python` 或 `py -3`。
+
+- `impact` 对比修复前后两版数据：精确差额、按维度的分布、实际受影响的分区。报告的偏差和范围对不上时会指出来，比如影响不止报告的那一天。
+- `timeline` 计算发现、定位、修复、恢复时长和错误数据暴露时长，检查是否缺发生时间、缺通知、顺序错乱。有访问日志时，列出暴露窗口内打开和导出过受影响看板的人。
+
+使用结果时：
+
+- 影响范围、偏差和时长直接用脚本的数，不用报告里的估计值。两者不一致时，在复盘里写明差异和原因待查。
+- 实际受影响的分区比修复覆盖的多时，“当前状态”不能写“已恢复”，要写哪些分区还没补。
+- 暴露窗口内的名单是“受影响的决策”的排查起点。导出过的人优先联系，但看过不等于用错数做了决策，逐个确认后再写。名单里有管理层也不能直接定 S1，确认错数用于对外披露、结算或重大决策后才升级；先写暂定等级和升级条件。
+- 修复只覆盖了部分受影响分区时，没补的分区还在暴露，用 `--exposure-to` 把窗口延长到补完或现在，见格式文档的“看到错误数据的人”。
+- 按天产出的数据，发现时长写两个：从问题引入算（潜伏多久）和从最近一次错误产出算（监控多快）。
+- 差额集中的维度可以用来验证根因：比如集中在部分退款多的类目，就支持“状态枚举变更”这个判断。
+
+没有数据时照常写，把“导出修复前后数据核算影响”列进待确认问题。
 
 ## 写作流程
 
@@ -119,6 +145,9 @@ metadata:
 
 发现时长（发生到发现）：
 恢复时长（发现到确认恢复）：
+错误数据暴露时长（产出到确认恢复）：
+
+<有时间线 CSV 时，时长用 timeline 的输出；有访问日志时，在“受影响的决策”里列出暴露窗口内导出过数据的人>
 
 ## 5. 根因分析
 
@@ -147,10 +176,11 @@ metadata:
 - 先写影响和状态，再写原因
 - 写明已经基于错误数据做出的决策，以及是否需要更正
 - 时间线完整时计算发现时长和恢复时长，不完整时标记待确认
+- 有修复前后数据时，影响金额和范围用核算结果，不用估计值；核算出的范围比报告大时要写明
 - 时间线只写已知事实，推断要标记
 - 根因不能停留在“某人忘了”或“代码写错了”
 - 预防措施要能验收，避免只写“加强检查”
-- 对外同步口径要克制、清楚、可复制
+- 对外同步口径要克制、清楚、可复制。它是发给业务方和受影响使用人的说明，不是对公司外部的公告；需要对外披露时另行确认
 - 对缺失信息列待确认，不补故事
 
 ## 完成后的下一步
