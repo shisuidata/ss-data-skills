@@ -122,9 +122,9 @@ class Builder:
         days = 28 if weekly else 7
         same = f"\n    and pmod(datediff({p}, {self.biz_date}), 7) = 0" if weekly else ""
         sql = (f"with daily as (\n  select {p}, count(*) as n\n  from {table}\n  where {p} >= date_sub({self.biz_date}, {days}) and {p} <= {self.biz_date}\n  group by {p}\n),\n"
-               f"hist as (\n  select percentile(n, 0.5) as n\n  from daily\n  where {p} < {self.biz_date}{same}\n),\n"
+               f"hist as (\n  select percentile(n, 0.5) as n, count(*) as days\n  from daily\n  where {p} < {self.biz_date}{same}\n),\n"
                f"today as (\n  select max(n) as n from daily where {p} = {self.biz_date}\n)\n"
-               f"select case when h.n is null then 0\n            when coalesce(t.n, 0) < {low} * h.n or coalesce(t.n, 0) > {high} * h.n then 1 else 0 end as invalid_count\n"
+               f"select case when h.n is null or h.days < 2 then 0  -- 历史不足 2 天不判，和样本回放一致\n            when coalesce(t.n, 0) < {low} * h.n or coalesce(t.n, 0) > {high} * h.n then 1 else 0 end as invalid_count\n"
                "from hist h cross join today t")
         base = "近 4 周同星期几" if weekly else "近 7 天"
         self.add("volume", table, f"当天行数是{base}中位数的 {low:g} 到 {high:g} 倍", BLOCK, sql, vol.get("assumption", False),
@@ -337,9 +337,11 @@ def from_csv(rows: list[dict], table: str, partition: str | None, key: list[str]
             low = round(max(0.3, min(normal) - 0.15), 2)
             high = round(max(normal) + 0.25, 2)
             base = "同星期几" if weekly else "近 7 天"
-            basis = (f"由样本推导：{len(values)} 个分区有足够的{base}历史，当天行数与历史中位数之比的中位数 {med:.2f}，"
-                     f"正常分区在 {min(normal):.2f} 到 {max(normal):.2f} 之间；下限取最低值减 0.15（不低于 0.3），"
-                     f"上限取最高值加 0.25，上线前确认")
+            dropped = len(values) - len(normal)
+            basis = (f"由样本推导：{len(values)} 个分区有至少 2 天{base}历史，当天行数与历史中位数之比的中位数 {med:.2f}；"
+                     + (f"去掉偏离中位数 0.35 以上的 {dropped} 个后，" if dropped else "")
+                     + f"其余 {len(normal)} 个在 {min(normal):.2f} 到 {max(normal):.2f} 之间；下限取最低值减 0.15（不低于 0.3），"
+                     f"上限取最高值加 0.25；历史不足 2 天的分区不判，上线前确认")
             schema["volume"] = {"mode": "same_weekday" if weekly else "recent", "low": low, "high": high, "assumption": basis}
             odd = {d for d, v in ratios.items() if v < low or v > high}
             for d, v in sorted(ratios.items()):

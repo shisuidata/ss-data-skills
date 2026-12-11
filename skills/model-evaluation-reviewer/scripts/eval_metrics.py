@@ -112,13 +112,45 @@ def _bootstrap(labels: list[int], scores: list[float], baseline: list[float] | N
             b = auc(y, [baseline[i] for i in picks])
             if b is not None:
                 deltas.append(a - b)
+    return {"auc_ci": _ci(aucs), "pr_auc_ci": _ci(aps), "delta_auc_ci": _ci(deltas) if baseline else None}
 
-    def ci(values: list[float]) -> list[float] | None:
-        if len(values) < 20:
-            return None
-        ordered = sorted(values)
-        return [ordered[int(0.025 * len(ordered))], ordered[int(0.975 * len(ordered)) - 1]]
-    return {"auc_ci": ci(aucs), "pr_auc_ci": ci(aps), "delta_auc_ci": ci(deltas) if baseline else None}
+
+def _ci(values: list[float]) -> list[float] | None:
+    if len(values) < 20:
+        return None
+    ordered = sorted(values)
+    return [ordered[int(0.025 * len(ordered))], ordered[int(0.975 * len(ordered)) - 1]]
+
+
+def _period_bootstrap(labels: list[int], scores: list[float], baseline: list[float], ix: list[int],
+                      share: float | None, times: int, seed: int) -> dict:
+    """单个时期内的配对 bootstrap：同一批重抽样同时算模型和基线，得到 AUC 差值和容量内命中差的 95% 区间。"""
+    rng = random.Random(seed)
+    if len(ix) > BOOTSTRAP_LIMIT:
+        ix = rng.sample(ix, BOOTSTRAP_LIMIT)
+    k = max(1, int(round(len(ix) * share))) if share else None
+    deltas, hits = [], []
+    for _ in range(times):
+        picks = [ix[rng.randrange(len(ix))] for _ in ix]
+        y = [labels[i] for i in picks]
+        a, b = auc(y, [scores[i] for i in picks]), auc(y, [baseline[i] for i in picks])
+        if a is not None and b is not None:
+            deltas.append(a - b)
+        if k:
+            top_m = sorted(range(len(picks)), key=lambda j: -scores[picks[j]])[:k]
+            top_b = sorted(range(len(picks)), key=lambda j: -baseline[picks[j]])[:k]
+            hits.append(sum(y[j] for j in top_m) - sum(y[j] for j in top_b))
+    return {"delta_auc_ci": _ci(deltas), "hits_diff_ci": _ci(hits) if k else None}
+
+
+def _ci_text(ci: list[float] | None, fmt: str) -> str:
+    if not ci:
+        return "—"
+    return f"{fmt.format(ci[0])} 到 {fmt.format(ci[1])}" + ("" if _excludes_zero(ci) else "（含 0）")
+
+
+def _excludes_zero(ci: list[float] | None) -> bool:
+    return bool(ci) and (ci[0] > 0 or ci[1] < 0)
 
 
 def _calibration(labels: list[int], scores: list[float], bins: int = 10) -> dict:
@@ -276,19 +308,55 @@ def cmd_classify(args: argparse.Namespace) -> int:
         values = [p["auc"] for p in stability if p["auc"] is not None]
         if len(values) >= 2 and max(values) - min(values) > 0.05:
             checks.append({"id": "stability", "status": "warn", "title": f"不同时期 AUC 相差 {max(values) - min(values):.3f}", "detail": "模型表现随时间波动，检查是否存在漂移或测试集构造差异"})
-        behind = [p["period"] for p in stability if p.get("baseline_auc") is not None and p["auc"] is not None and p["auc"] < p["baseline_auc"]]
+        if baseline is not None and args.bootstrap and len(periods) > 1:
+            for item in stability:
+                boot = _period_bootstrap(labels, scores, baseline, periods[item["period"]], args.capacity,
+                                         args.bootstrap, args.seed)
+                item["delta_auc_ci"] = boot["delta_auc_ci"]
+                if boot["hits_diff_ci"] is not None:
+                    item["capacity_hits_diff_ci"] = boot["hits_diff_ci"]
+        behind = [p for p in stability if p.get("baseline_auc") is not None and p["auc"] is not None and p["auc"] < p["baseline_auc"]]
         if behind:
-            checks.append({"id": "behind_baseline", "status": "warn", "title": f"{'、'.join(behind)} 的 AUC 低于基线",
-                           "detail": "整体领先可能来自较早的时期，最近的表现才接近上线后的情况；差值是否显著要单独检验"})
+            parts = []
+            for p in behind:
+                ci = p.get("delta_auc_ci")
+                gap = f"{p['auc'] - p['baseline_auc']:+.3f}"
+                parts.append(f"{p['period']}（{gap}，95% 区间 {ci[0]:+.3f} 到 {ci[1]:+.3f}，{'显著' if _excludes_zero(ci) else '不显著'}）"
+                             if ci else f"{p['period']}（{gap}）")
+            tested = all(p.get("delta_auc_ci") for p in behind)
+            checks.append({"id": "behind_baseline", "status": "warn", "title": f"{'、'.join(p['period'] for p in behind)} 的 AUC 低于基线",
+                           "detail": "；".join(parts) + "。整体领先可能来自较早的时期，最近的表现才接近上线后的情况"
+                                     + ("" if tested else "；差值是否显著要单独检验（打开 --bootstrap）")})
     if args.capacity is not None:
         if not 0 < args.capacity < 1:
             raise SystemExit("--capacity 是名单占比，例如 0.05 表示每期取 5%")
         cap = _capacity(labels, scores, baseline, periods or {"全部": list(range(n))}, args.capacity, args.benefit_tp, args.cost_fp)
         result["capacity"] = cap
+        if periods and len(periods) > 1 and "by_period" in result:
+            ci_by = {p["period"]: p.get("capacity_hits_diff_ci") for p in result["by_period"]}
+            for row in cap["by_period"]:
+                if ci_by.get(row["period"]):
+                    row["hits_diff_ci"] = ci_by[row["period"]]
+            mixed = [p for p in result["by_period"] if p.get("delta_auc_ci") and p.get("capacity_hits_diff_ci")
+                     and not _excludes_zero(p["delta_auc_ci"]) and _excludes_zero(p["capacity_hits_diff_ci"])]
+            for p in mixed:
+                row = next(r for r in cap["by_period"] if r["period"] == p["period"])
+                lo, hi = p["capacity_hits_diff_ci"]
+                checks.append({"id": "capacity_vs_auc", "status": "warn",
+                               "title": f"{p['period']} 的 AUC 差不显著，但容量内命中差显著（{row['model_hits']} 对 {row['baseline_hits']}）",
+                               "detail": f"命中差 95% 区间 {lo:+.0f} 到 {hi:+.0f}。全局排序看不出差别，名单头部却明显不同；业务按名单执行，应以容量内命中为准"})
+        if cap["per_period"]:
+            cap["note"] = "capacity 按时期分别取名单；top_k 是全部样本合并排序，两者口径不同，不要放在同一行比较"
         if baseline is not None and cap["hits_diff"] < 0:
+            sig = [r["period"] for r in cap["by_period"] if _excludes_zero(r.get("hits_diff_ci"))]
+            unsure = [r["period"] for r in cap["by_period"] if r.get("hits_diff_ci") and not _excludes_zero(r["hits_diff_ci"])]
+            by = ""
+            if sig or unsure:
+                by = "按期看：" + "；".join(filter(None, [f"{'、'.join(sig)} 的命中差显著" if sig else "",
+                                                          f"{'、'.join(unsure)} 的命中差区间含 0，不能说哪个更好" if unsure else ""])) + "。"
             checks.append({"id": "capacity", "status": "warn",
                            "title": f"按 {viz.fmt_pct(args.capacity, 0)} 容量取名单，模型命中 {cap['model_hits']} 人，少于基线的 {cap['baseline_hits']} 人",
-                           "detail": "AUC 更高不等于名单头部更好，业务只用得到容量以内的那部分排序"})
+                           "detail": by + "AUC 更高不等于名单头部更好，业务只用得到容量以内的那部分排序"})
         best = result.get("best_profit")
         if best and best["coverage"] > args.capacity:
             checks.append({"id": "best_profit_capacity", "status": "info",
@@ -316,16 +384,33 @@ def _classify_html(result: dict, args: argparse.Namespace) -> str:
         {"label": "PR-AUC", "value": f"{result['pr_auc']:.3f}", "note": f"随机水平 {result['pr_auc_baseline_random']:.3f}"},
         {"label": "正样本占比", "value": viz.fmt_pct(result["positive_rate"], 2), "note": f"n = {viz.fmt_num(result['n'])}"}]))]
     rows = [[viz.fmt_pct(t["top_share"], 0), viz.fmt_num(t["k"]), viz.fmt_pct(t["precision"], 1), viz.fmt_pct(t["recall"], 1), f"{t['lift']:.2f}"] for t in result["top_k"]]
-    blocks.append(viz.section("Top-K 表现", viz.table(["覆盖比例", "样本数", "精确率", "召回率", "Lift"], rows, numeric=(1, 2, 3, 4))))
+    pooled = (result.get("capacity") or {}).get("per_period")
+    blocks.append(viz.section("Top-K 表现（全部样本合并排序）" if pooled else "Top-K 表现", viz.table(["覆盖比例", "样本数", "精确率", "召回率", "Lift"], rows, numeric=(1, 2, 3, 4))))
     if result.get("calibration"):
         cal = result["calibration"]["bins"]
         blocks.append(viz.section("校准", viz.line_chart([c["bin"] for c in cal], [{"name": "预测均值", "values": [c["mean_score"] for c in cal]},
                                                                                    {"name": "实际比例", "values": [c["observed_rate"] for c in cal]}],
                                                        fmt=lambda v: viz.fmt_pct(v, 0), caption="两条线越接近，分数越能当概率用。")))
+    periods = result.get("by_period") or []
+    if periods:
+        has_base = any(p.get("baseline_auc") is not None for p in periods)
+        has_ci = any(p.get("delta_auc_ci") for p in periods)
+        head = ["时期", "样本数", "正样本占比", "AUC"] + (["基线 AUC"] if has_base else []) + (["差值 95% 区间"] if has_ci else [])
+        body = []
+        for p in periods:
+            row = [p["period"], viz.fmt_num(p["n"]), viz.fmt_pct(p["positive_rate"], 1), "—" if p["auc"] is None else f"{p['auc']:.3f}"]
+            if has_base:
+                row.append("—" if p.get("baseline_auc") is None else f"{p['baseline_auc']:.3f}")
+            if has_ci:
+                row.append(_ci_text(p.get("delta_auc_ci"), "{:+.3f}"))
+            body.append(row)
+        blocks.append(viz.section("分时期表现", viz.table(head, body, numeric=tuple(range(1, len(head))))))
     cap = result.get("capacity")
     if cap:
-        head = ["时期", "名单人数", "模型命中"] + (["基线命中"] if "baseline_hits" in cap else [])
+        has_ci = any(r.get("hits_diff_ci") for r in cap["by_period"])
+        head = ["时期", "名单人数", "模型命中"] + (["基线命中"] if "baseline_hits" in cap else []) + (["命中差 95% 区间"] if has_ci else [])
         body = [[r["period"], viz.fmt_num(r["k"]), viz.fmt_num(r["model_hits"])] + ([viz.fmt_num(r["baseline_hits"])] if "baseline_hits" in r else [])
+                + ([_ci_text(r.get("hits_diff_ci"), "{:+.0f}")] if has_ci else [])
                 for r in cap["by_period"]]
         blocks.append(viz.section(f"按容量 {viz.fmt_pct(cap['share'], 0)} 取名单", viz.table(head, body, numeric=tuple(range(1, len(head))))))
     if result["checks"]:
