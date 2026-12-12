@@ -384,6 +384,56 @@ def _excluded_profile(spec: dict, rows: list[dict], kept: list[dict], best: dict
     return out
 
 
+def _missing_segment(spec: dict, rows: list[dict], best: dict, allocation: dict) -> dict | None:
+    """某些取值在一组里一个用户都没有时：估计这组本该有多少人、这批人在总体里占多大，
+    并用编号缺口区分“整组没进数据”和“被记到了其他组”。"""
+    ctx, groups = spec["_csv"], list(spec["groups"])
+    gone = [v for v in best["values"] if v["missing_groups"]]
+    if not gone:
+        return None
+    missing = sorted({g for v in gone for g in v["missing_groups"]})
+    present = [g for g in groups if g not in missing]
+    share_present = sum(allocation[g] for g in present) or 1
+    seen = {g: sum(v["counts"][g] for v in gone) for g in present}
+    expected = sum(seen.values()) * sum(allocation[g] for g in missing) / share_present
+    present_users = sum(spec["groups"][g]["users"] for g in present) or 1
+    label = _fmt_values(best["column"], [v["value"] for v in gone])
+    out = {"values": [v["value"] for v in gone], "missing_groups": missing, "expected_missing": round(expected),
+           "population_share": sum(seen.values()) / present_users}
+    text = (f"{label} 在 {'、'.join(missing)} 组一个用户都没有，按分流比例本该约 {round(expected):,} 人；"
+            f"这批用户在 {'、'.join(present)} 组占 {viz.fmt_pct(out['population_share'], 1)}，全量后同样比例的用户会用上新版本")
+
+    # 编号缺口：只看取值唯一、形如“前缀 + 数字”的列，例如 u000123
+    for col in rows[0]:
+        if col in ctx["skip"]:
+            continue
+        prefix, nums = None, []
+        for r in rows:
+            v = (r[col] or "").strip()
+            head = v.rstrip("0123456789")
+            if not v or head == v or (prefix is not None and head != prefix):
+                nums = []
+                break
+            prefix = head
+            nums.append(int(v[len(head):]))
+        if len(nums) != len(rows) or len(set(nums)) != len(nums):
+            continue
+        gaps = max(nums) - min(nums) + 1 - len(nums)
+        out["id_gap"] = {"column": col, "range": [min(nums), max(nums)], "gaps": gaps}
+        if expected and gaps >= 0.5 * expected:
+            text += (f"。{col} 编号中间缺 {gaps:,} 个，和这组本该有的人数相当：这批用户更像是整体没进数据"
+                     f"（页面打不开、崩溃或曝光没上报），不是被记到了其他组")
+        elif expected and gaps <= 0.1 * expected:
+            text += (f"。{col} 编号基本连续（缺 {gaps:,} 个）：用户没有从数据里消失，更可能是被分到或记到了其他组，"
+                     f"或在分组前就被过滤")
+        else:
+            text += f"。{col} 编号缺 {gaps:,} 个，只能解释一部分"
+        text += "（前提是编号在实验内连续分配；编号来自全站用户表时，缺口不说明问题）"
+        break
+    out["summary"] = text
+    return out
+
+
 def localize_srm(spec: dict, allocation: dict) -> dict:
     """SRM 失败时逐列拆分样本比例，找出排除后能让 SRM 消失的最小取值集合。"""
     ctx = spec["_csv"]
@@ -434,6 +484,9 @@ def localize_srm(spec: dict, allocation: dict) -> dict:
     after["summary"] = "；".join(notes) or f"排除后其他列都没有失衡取值"
 
     out["excluded_profile"] = _excluded_profile(spec, rows, kept, best)
+    gone = _missing_segment(spec, rows, best, allocation)
+    if gone:
+        out["missing_segment"] = gone
 
     # 在剩余样本上重算指标，只用于判断原结论有多少来自失衡，不能当上线依据
     try:
@@ -799,6 +852,13 @@ def build_verdict(spec: dict, srm: dict, comparisons: list[dict], checks: list[d
             if after.get("summary"):
                 reasons.append(after["summary"])
             steps[1] = f"查 {label} 的用户为什么在各组分布不均：新版本功能不兼容、曝光埋点缺失、还是取数时被过滤"
+            gone = loc.get("missing_segment")
+            if gone:
+                reasons.append(gone["summary"])
+                miss = "、".join(gone["missing_groups"])
+                steps[1] = (f"先在 {label} 上实测 {miss} 组能否正常打开、下单和上报曝光；如果打不开，"
+                            f"这是全量前必须修的阻断项，否则约 {viz.fmt_pct(gone['population_share'], 1)} 的用户会直接受影响。"
+                            f"同时查分流日志和取数过滤，确认这批用户去了哪里")
             redo = after.get("comparisons", [])
             primary = [c for c in redo if c["role"] == "primary"]
             if primary:
